@@ -225,6 +225,23 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            Text(
+                "Auto-brisanje međuspremnika (kopirani tekst/link)",
+                style = MaterialTheme.typography.bodyMedium,
+                color = VaultColors.TextPrimary
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0 to "Isklj.", 30 to "30 sek", 60 to "60 sek").forEach { (sec, lbl) ->
+                    FilterChip(
+                        selected = settings.clipboardAutoWipeSeconds == sec,
+                        onClick = {
+                            repository.sessionManager.updateSettings { it.copy(clipboardAutoWipeSeconds = sec) }
+                        },
+                        label = { Text(lbl) }
+                    )
+                }
+            }
         }
 
         // 2. Prerušavanje (Stealth)
@@ -295,6 +312,29 @@ fun SettingsScreen(
                         }
                     }
                 )
+
+                SettingsToggleRow(
+                    title = "Auto-Wipe nakon previše pogrešnih PIN-ova",
+                    subtitle = "OPREZ: Trajno briše pravi trezor i ključeve ako se prekorači limit (isključeno po defaultu)",
+                    checked = settings.autoWipeEnabled,
+                    onCheckedChange = { enabled ->
+                        repository.sessionManager.updateSettings { it.copy(autoWipeEnabled = enabled) }
+                    }
+                )
+
+                if (settings.autoWipeEnabled) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(5, 10, 15).forEach { limit ->
+                            FilterChip(
+                                selected = settings.autoWipeMaxAttempts == limit,
+                                onClick = {
+                                    repository.sessionManager.updateSettings { it.copy(autoWipeMaxAttempts = limit) }
+                                },
+                                label = { Text("$limit pokušaja") }
+                            )
+                        }
+                    }
+                }
             }
         }
 

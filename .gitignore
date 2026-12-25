@@ -11,6 +11,7 @@ captures/
 
 # Local machine configuration (SDK paths, signing keys, secrets)
 local.properties
+keystore.properties
 *.jks
 *.keystore
 .env

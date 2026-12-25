@@ -17,23 +17,6 @@ import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-/**
- * Enkriptirani streaming backup format (`.mvault`, magic `MVBK` v1).
- *
- * Struktura:
- * - Magic: "MVBK" (4 B)
- * - Version: 1 (1 B)
- * - Iterations: int32 (4 B)
- * - Salt: 32 B
- * - BaseNonce: 8 B
- * - Niz AES-256-GCM enkriptiranih frameova:
- *   [plainLen: int32 (0 označava kraj)] [ciphertext: plainLen + 16 B GCM tag]
- *   gdje je dekriptirani stream niz arhivskih zapisa:
- *   [entryNameLen: int32] [entryName UTF-8] [entryDataLen: int64] [entryData]
- *   i završni sentinel entryNameLen == 0.
- *
- * Neovisan o DEK-u uređaja — pri uvozu na novi uređaj sve se re-enkriptira aktivnim DEK-om.
- */
 object BackupCryptoCodec {
     private val MAGIC = byteArrayOf('M'.code.toByte(), 'V'.code.toByte(), 'B'.code.toByte(), 'K'.code.toByte())
     private const val VERSION: Byte = 1
@@ -84,7 +67,6 @@ object BackupCryptoCodec {
                 }
                 require(written == entry.size) { "Veličina zapisa ${entry.name} se ne podudara" }
             }
-            // Kraj arhive
             archiveOut.writeInt(0)
             archiveOut.flush()
             frameWriter.finish()
@@ -124,7 +106,6 @@ object BackupCryptoCodec {
 
                 val limited = BoundedInputStream(archiveIn, size)
                 onEntry(name, size, limited)
-                // Isprazni eventualne nepročitane bajtove zapisa
                 limited.drainRemaining()
             }
             frameReader.verifyEof()
@@ -165,7 +146,6 @@ object BackupCryptoCodec {
 
         fun finish() {
             if (count > 0) flushChunk(isFinal = false)
-            // Završni 0-duljinski autentificirani frame (štiti od truncation napada)
             val nonce = frameNonce(baseNonce, seq)
             val aad = frameAad(seq, 0, true)
             cipher.init(Cipher.ENCRYPT_MODE, keySpec, GCMParameterSpec(GCM_TAG_BYTES * 8, nonce))
@@ -218,9 +198,7 @@ object BackupCryptoCodec {
 
         fun verifyEof() {
             while (!eofReached) {
-                if (ensureData()) {
-                    pos = currentPlain.size
-                }
+                if (ensureData()) pos = currentPlain.size
             }
         }
 
@@ -297,9 +275,6 @@ object BackupCryptoCodec {
             .array()
 }
 
-/**
- * Orkestrira izvoz i uvoz cijele baze i svih enkriptiranih datoteka putem BackupCryptoCodec-a.
- */
 object VaultBackupSerializer {
     fun buildManifestJson(
         albums: List<AlbumEntity>,
@@ -308,43 +283,34 @@ object VaultBackupSerializer {
         sextingNotes: List<SextingNoteEntity>,
         partners: List<PartnerEntity>,
         shareLogs: List<ShareLogEntity>,
-        bookmarks: List<BookmarkEntity>
+        bookmarks: List<BookmarkEntity>,
+        sextingSets: List<SextingSetEntity> = emptyList(),
+        sextingSetSteps: List<SextingSetStepEntity> = emptyList(),
+        sextingSetSendLogs: List<SextingSetSendLogEntity> = emptyList(),
+        kinkEntries: List<KinkEntryEntity> = emptyList(),
+        customPrompts: List<CustomPromptEntity> = emptyList()
     ): String {
         val root = JSONObject()
-        root.put("version", 1)
+        root.put("version", 2)
         root.put("exportedAt", System.currentTimeMillis())
 
         root.put("albums", JSONArray().apply {
             albums.forEach { a ->
-                put(JSONObject().apply {
-                    put("id", a.id)
-                    put("name", a.name)
-                    put("createdAt", a.createdAt)
-                })
+                put(JSONObject().apply { put("id", a.id); put("name", a.name); put("createdAt", a.createdAt) })
             }
         })
 
         root.put("media", JSONArray().apply {
             media.forEach { m ->
                 put(JSONObject().apply {
-                    put("id", m.id)
-                    put("type", m.type)
-                    put("title", m.title)
-                    put("mimeType", m.mimeType)
-                    put("sizeBytes", m.sizeBytes)
-                    put("durationMs", m.durationMs)
-                    put("width", m.width)
-                    put("height", m.height)
-                    put("contentHash", m.contentHash)
-                    put("lastPositionMs", m.lastPositionMs)
-                    put("playCount", m.playCount)
-                    put("albumId", m.albumId ?: JSONObject.NULL)
-                    put("isFavorite", m.isFavorite)
-                    put("tagsCsv", m.tagsCsv)
+                    put("id", m.id); put("type", m.type); put("title", m.title); put("mimeType", m.mimeType)
+                    put("sizeBytes", m.sizeBytes); put("durationMs", m.durationMs); put("width", m.width)
+                    put("height", m.height); put("contentHash", m.contentHash); put("lastPositionMs", m.lastPositionMs)
+                    put("playCount", m.playCount); put("albumId", m.albumId ?: JSONObject.NULL)
+                    put("isFavorite", m.isFavorite); put("tagsCsv", m.tagsCsv)
                     put("encryptedFileName", m.encryptedFileName)
                     put("encryptedThumbName", m.encryptedThumbName ?: JSONObject.NULL)
-                    put("createdAt", m.createdAt)
-                    put("notes", m.notes)
+                    put("createdAt", m.createdAt); put("notes", m.notes)
                 })
             }
         })
@@ -352,11 +318,8 @@ object VaultBackupSerializer {
         root.put("videoBookmarks", JSONArray().apply {
             videoBookmarks.forEach { b ->
                 put(JSONObject().apply {
-                    put("id", b.id)
-                    put("mediaItemId", b.mediaItemId)
-                    put("positionMs", b.positionMs)
-                    put("label", b.label)
-                    put("createdAt", b.createdAt)
+                    put("id", b.id); put("mediaItemId", b.mediaItemId); put("positionMs", b.positionMs)
+                    put("label", b.label); put("createdAt", b.createdAt)
                 })
             }
         })
@@ -364,14 +327,9 @@ object VaultBackupSerializer {
         root.put("sextingNotes", JSONArray().apply {
             sextingNotes.forEach { n ->
                 put(JSONObject().apply {
-                    put("id", n.id)
-                    put("category", n.category)
-                    put("title", n.title)
-                    put("content", n.content)
-                    put("tagsCsv", n.tagsCsv)
-                    put("isFavorite", n.isFavorite)
-                    put("createdAt", n.createdAt)
-                    put("updatedAt", n.updatedAt)
+                    put("id", n.id); put("category", n.category); put("title", n.title); put("content", n.content)
+                    put("tagsCsv", n.tagsCsv); put("isFavorite", n.isFavorite)
+                    put("createdAt", n.createdAt); put("updatedAt", n.updatedAt)
                 })
             }
         })
@@ -379,13 +337,9 @@ object VaultBackupSerializer {
         root.put("partners", JSONArray().apply {
             partners.forEach { p ->
                 put(JSONObject().apply {
-                    put("id", p.id)
-                    put("name", p.name)
-                    put("platform", p.platform)
-                    put("preferences", p.preferences)
-                    put("boundaries", p.boundaries)
-                    put("notes", p.notes)
-                    put("createdAt", p.createdAt)
+                    put("id", p.id); put("name", p.name); put("platform", p.platform)
+                    put("preferences", p.preferences); put("boundaries", p.boundaries)
+                    put("notes", p.notes); put("createdAt", p.createdAt)
                 })
             }
         })
@@ -393,12 +347,8 @@ object VaultBackupSerializer {
         root.put("shareLogs", JSONArray().apply {
             shareLogs.forEach { s ->
                 put(JSONObject().apply {
-                    put("id", s.id)
-                    put("partnerId", s.partnerId)
-                    put("mediaItemId", s.mediaItemId)
-                    put("watermarkText", s.watermarkText)
-                    put("note", s.note)
-                    put("sharedAt", s.sharedAt)
+                    put("id", s.id); put("partnerId", s.partnerId); put("mediaItemId", s.mediaItemId)
+                    put("watermarkText", s.watermarkText); put("note", s.note); put("sharedAt", s.sharedAt)
                 })
             }
         })
@@ -406,14 +356,54 @@ object VaultBackupSerializer {
         root.put("bookmarks", JSONArray().apply {
             bookmarks.forEach { b ->
                 put(JSONObject().apply {
-                    put("id", b.id)
-                    put("title", b.title)
-                    put("url", b.url)
-                    put("category", b.category)
-                    put("tagsCsv", b.tagsCsv)
-                    put("notes", b.notes)
-                    put("isFavorite", b.isFavorite)
+                    put("id", b.id); put("title", b.title); put("url", b.url); put("category", b.category)
+                    put("tagsCsv", b.tagsCsv); put("notes", b.notes); put("isFavorite", b.isFavorite)
                     put("createdAt", b.createdAt)
+                })
+            }
+        })
+
+        root.put("sextingSets", JSONArray().apply {
+            sextingSets.forEach { s ->
+                put(JSONObject().apply {
+                    put("id", s.id); put("title", s.title); put("description", s.description); put("createdAt", s.createdAt)
+                })
+            }
+        })
+
+        root.put("sextingSetSteps", JSONArray().apply {
+            sextingSetSteps.forEach { st ->
+                put(JSONObject().apply {
+                    put("id", st.id); put("setId", st.setId); put("orderIndex", st.orderIndex)
+                    put("mediaItemId", st.mediaItemId ?: JSONObject.NULL); put("caption", st.caption)
+                })
+            }
+        })
+
+        root.put("sextingSetSendLogs", JSONArray().apply {
+            sextingSetSendLogs.forEach { l ->
+                put(JSONObject().apply {
+                    put("id", l.id); put("setId", l.setId); put("partnerId", l.partnerId)
+                    put("note", l.note); put("sentAt", l.sentAt)
+                })
+            }
+        })
+
+        root.put("kinkEntries", JSONArray().apply {
+            kinkEntries.forEach { k ->
+                put(JSONObject().apply {
+                    put("id", k.id); put("ownerId", k.ownerId); put("kinkName", k.kinkName)
+                    put("category", k.category); put("status", k.status); put("notes", k.notes)
+                    put("updatedAt", k.updatedAt)
+                })
+            }
+        })
+
+        root.put("customPrompts", JSONArray().apply {
+            customPrompts.forEach { c ->
+                put(JSONObject().apply {
+                    put("id", c.id); put("intensity", c.intensity); put("type", c.type)
+                    put("text", c.text); put("createdAt", c.createdAt)
                 })
             }
         })

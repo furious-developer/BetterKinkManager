@@ -18,6 +18,16 @@ object SextingCategories {
     const val NOTE = "NOTE"
 }
 
+object KinkStatuses {
+    const val YES = "YES"
+    const val MAYBE = "MAYBE"
+    const val NO = "NO"
+}
+
+object KinkOwners {
+    const val SELF = "SELF"
+}
+
 @Entity(tableName = "albums")
 data class AlbumEntity(
     @PrimaryKey val id: String,
@@ -151,4 +161,86 @@ data class IntruderLogEntity(
     val timestamp: Long,
     val encryptedPhotoFileName: String? = null,
     val acknowledged: Boolean = false
+)
+
+// --- v2.0 Entiteti: Sexting Setovi, Kink Matrica i Prilagođeni Izazovi ---
+
+@Entity(tableName = "sexting_sets")
+data class SextingSetEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val description: String = "",
+    val createdAt: Long
+)
+
+@Entity(
+    tableName = "sexting_set_steps",
+    foreignKeys = [
+        ForeignKey(
+            entity = SextingSetEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["setId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["setId"])]
+)
+data class SextingSetStepEntity(
+    @PrimaryKey val id: String,
+    val setId: String,
+    val orderIndex: Int,
+    val mediaItemId: String? = null,
+    val caption: String = ""
+)
+
+@Entity(
+    tableName = "sexting_set_send_logs",
+    foreignKeys = [
+        ForeignKey(
+            entity = SextingSetEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["setId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = PartnerEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["partnerId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["setId"]),
+        Index(value = ["partnerId"])
+    ]
+)
+data class SextingSetSendLogEntity(
+    @PrimaryKey val id: String,
+    val setId: String,
+    val partnerId: String,
+    val note: String = "",
+    val sentAt: Long
+)
+
+@Entity(
+    tableName = "kink_entries",
+    indices = [Index(value = ["ownerId"])]
+)
+data class KinkEntryEntity(
+    @PrimaryKey val id: String,
+    val ownerId: String, // "SELF" ili partnerId
+    val kinkName: String,
+    val category: String = "Općenito",
+    val status: String = KinkStatuses.MAYBE, // YES, MAYBE, NO
+    val notes: String = "",
+    val updatedAt: Long
+)
+
+@Entity(tableName = "custom_prompts")
+data class CustomPromptEntity(
+    @PrimaryKey val id: String,
+    val intensity: String, // SOFT, MEDIUM, WILD
+    val type: String, // PROMPT, DARE, QUESTION
+    val text: String,
+    val createdAt: Long
 )

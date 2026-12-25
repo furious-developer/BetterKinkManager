@@ -15,6 +15,9 @@ interface MediaDao {
     @Query("SELECT * FROM media_items WHERE type != 'AUDIO' ORDER BY createdAt DESC")
     fun observeVisualMedia(): Flow<List<MediaItemEntity>>
 
+    @Query("SELECT * FROM media_items WHERE type = 'VIDEO' ORDER BY createdAt DESC")
+    fun observeVideos(): Flow<List<MediaItemEntity>>
+
     @Query("SELECT * FROM media_items WHERE type = 'AUDIO' ORDER BY createdAt DESC")
     fun observeAudio(): Flow<List<MediaItemEntity>>
 
@@ -89,6 +92,9 @@ interface AlbumDao {
 
     @Query("SELECT * FROM albums ORDER BY createdAt DESC")
     suspend fun getAllSnapshot(): List<AlbumEntity>
+
+    @Query("SELECT * FROM albums WHERE LOWER(name) = LOWER(:name) LIMIT 1")
+    suspend fun findByName(name: String): AlbumEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(album: AlbumEntity)
@@ -206,4 +212,81 @@ interface IntruderLogDao {
 
     @Query("DELETE FROM intruder_logs")
     suspend fun deleteAll()
+}
+
+// --- v2.0 DAOs ---
+
+@Dao
+interface SextingSetDao {
+    @Query("SELECT * FROM sexting_sets ORDER BY createdAt DESC")
+    fun observeAllSets(): Flow<List<SextingSetEntity>>
+
+    @Query("SELECT * FROM sexting_set_steps WHERE setId = :setId ORDER BY orderIndex ASC")
+    fun observeStepsForSet(setId: String): Flow<List<SextingSetStepEntity>>
+
+    @Query("SELECT * FROM sexting_set_steps ORDER BY orderIndex ASC")
+    fun observeAllSteps(): Flow<List<SextingSetStepEntity>>
+
+    @Query("SELECT * FROM sexting_set_send_logs ORDER BY sentAt DESC")
+    fun observeAllSendLogs(): Flow<List<SextingSetSendLogEntity>>
+
+    @Query("SELECT * FROM sexting_set_send_logs WHERE setId = :setId ORDER BY sentAt DESC")
+    fun observeSendLogsForSet(setId: String): Flow<List<SextingSetSendLogEntity>>
+
+    @Query("SELECT * FROM sexting_sets ORDER BY createdAt DESC")
+    suspend fun getAllSetsSnapshot(): List<SextingSetEntity>
+
+    @Query("SELECT * FROM sexting_set_steps ORDER BY orderIndex ASC")
+    suspend fun getAllStepsSnapshot(): List<SextingSetStepEntity>
+
+    @Query("SELECT * FROM sexting_set_send_logs ORDER BY sentAt DESC")
+    suspend fun getAllSendLogsSnapshot(): List<SextingSetSendLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSet(set: SextingSetEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertStep(step: SextingSetStepEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSendLog(log: SextingSetSendLogEntity)
+
+    @Query("DELETE FROM sexting_set_steps WHERE id = :stepId")
+    suspend fun deleteStep(stepId: String)
+
+    @Query("DELETE FROM sexting_sets WHERE id = :setId")
+    suspend fun deleteSet(setId: String)
+}
+
+@Dao
+interface KinkDao {
+    @Query("SELECT * FROM kink_entries ORDER BY category ASC, kinkName COLLATE NOCASE ASC")
+    fun observeAll(): Flow<List<KinkEntryEntity>>
+
+    @Query("SELECT * FROM kink_entries WHERE ownerId = :ownerId ORDER BY category ASC, kinkName COLLATE NOCASE ASC")
+    fun observeForOwner(ownerId: String): Flow<List<KinkEntryEntity>>
+
+    @Query("SELECT * FROM kink_entries")
+    suspend fun getAllSnapshot(): List<KinkEntryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: KinkEntryEntity)
+
+    @Query("DELETE FROM kink_entries WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface CustomPromptDao {
+    @Query("SELECT * FROM custom_prompts ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<CustomPromptEntity>>
+
+    @Query("SELECT * FROM custom_prompts ORDER BY createdAt DESC")
+    suspend fun getAllSnapshot(): List<CustomPromptEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(prompt: CustomPromptEntity)
+
+    @Query("DELETE FROM custom_prompts WHERE id = :id")
+    suspend fun deleteById(id: String)
 }

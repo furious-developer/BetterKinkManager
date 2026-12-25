@@ -55,7 +55,8 @@ class EncryptedExoDataSource(
     override fun open(dataSpec: DataSpec): Long {
         uri = dataSpec.uri
         transferInitializing(dataSpec)
-        val fileName = dataSpec.uri.lastPathSegment
+        val fileName = dataSpec.uri.path?.removePrefix("/")
+            ?.takeIf { it.isNotBlank() }
             ?: throw IOException("Neispravan vault URI: ${dataSpec.uri}")
 
         val r = try {

@@ -15,7 +15,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -30,12 +31,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -59,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import coil.compose.AsyncImage
+import com.privatno.trezor.data.MediaItemEntity
 import com.privatno.trezor.data.MediaTypes
 import com.privatno.trezor.data.VaultRepository
 import com.privatno.trezor.media.EncryptedMediaKey
@@ -70,6 +73,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * v2.0 Preglednik slika/GIF-ova sa Swipe listanjem (HorizontalPager) i pinch-to-zoomom.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MediaViewerScreen(
@@ -82,62 +88,53 @@ fun MediaViewerScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val item by repository.observeMediaById(mediaId).collectAsState(initial = null)
+    val allVisual by repository.observeVisualMedia().collectAsState(initial = emptyList())
+    val imageItems = remember(allVisual) {
+        allVisual.filter { it.type == MediaTypes.IMAGE || it.type == MediaTypes.GIF }
+    }
     val albums by repository.observeAlbums().collectAsState(initial = emptyList())
     val partners by repository.observePartners().collectAsState(initial = emptyList())
-    val shareLogs by repository.observeShareLogsForMedia(mediaId).collectAsState(initial = emptyList())
 
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
-        val nextScale = (scale * zoomChange).coerceIn(1f, 5f)
-        scale = nextScale
-        offset = if (nextScale > 1f) offset + panChange else Offset.Zero
-    }
-
-    var showEditDialog by remember { mutableStateOf(false) }
-    var showLogPartnerDialog by remember { mutableStateOf(false) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    var statusToast by remember { mutableStateOf<String?>(null) }
-
-    val media = item
-    if (media == null) {
-        Box(
-            modifier = Modifier.fillMaxSize().background(Color.Black),
-            contentAlignment = Alignment.Center
-        ) {
+    if (imageItems.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
             Text("Učitavanje...", color = VaultColors.TextSecondary)
         }
         return
     }
 
-    val modelKey = remember(media.encryptedFileName, media.type) {
-        EncryptedMediaKey(
-            fileName = media.encryptedFileName,
-            isGif = media.type == MediaTypes.GIF
-        )
+    val initialIndex = remember(mediaId, imageItems.isNotEmpty()) {
+        imageItems.indexOfFirst { it.id == mediaId }.coerceAtLeast(0)
     }
+    val pagerState = rememberPagerState(initialPage = initialIndex) { imageItems.size }
+    val currentMedia = imageItems.getOrNull(pagerState.currentPage) ?: return
+    val shareLogs by repository.observeShareLogsForMedia(currentMedia.id).collectAsState(initial = emptyList())
+
+    var showEditDialog by remember { mutableStateOf(false) }
+    var showLogPartnerDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var statusToast by remember { mutableStateOf<String?>(null) }
+    var currentPageZoomed by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        AsyncImage(
-            model = modelKey,
-            imageLoader = imageLoader,
-            contentDescription = media.title,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .fillMaxSize()
-                .transformable(state = transformState)
-                .graphicsLayer(
-                    scaleX = scale,
-                    scaleY = scale,
-                    translationX = offset.x,
-                    translationY = offset.y
-                )
-        )
+        HorizontalPager(
+            state = pagerState,
+            userScrollEnabled = !currentPageZoomed,
+            key = { idx -> imageItems[idx].id },
+            modifier = Modifier.fillMaxSize()
+        ) { page ->
+            val pageItem = imageItems[page]
+            ZoomableEncryptedImage(
+                item = pageItem,
+                imageLoader = imageLoader,
+                onZoomChanged = { zoomed ->
+                    if (page == pagerState.currentPage) currentPageZoomed = zoomed
+                }
+            )
+        }
 
         // Gornja traka
         Row(
@@ -154,23 +151,23 @@ fun MediaViewerScreen(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = media.title,
+                    text = currentMedia.title,
                     color = Color.White,
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${formatBytes(media.sizeBytes)} • ${if (shareLogs.isEmpty()) "Nikad poslano" else "Poslano ${shareLogs.size}×"}",
+                    text = "${pagerState.currentPage + 1}/${imageItems.size} • ${formatBytes(currentMedia.sizeBytes)} • ${if (shareLogs.isEmpty()) "Nikad poslano" else "Poslano ${shareLogs.size}×"}",
                     color = VaultColors.TextSecondary,
                     style = MaterialTheme.typography.labelMedium
                 )
             }
-            IconButton(onClick = { scope.launch { repository.toggleMediaFavorite(media) } }) {
+            IconButton(onClick = { scope.launch { repository.toggleMediaFavorite(currentMedia) } }) {
                 Icon(
-                    if (media.isFavorite) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,
+                    if (currentMedia.isFavorite) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,
                     contentDescription = "Favorit",
-                    tint = if (media.isFavorite) VaultColors.AccentBright else Color.White
+                    tint = if (currentMedia.isFavorite) VaultColors.AccentBright else Color.White
                 )
             }
             IconButton(onClick = { showEditDialog = true }) {
@@ -200,11 +197,11 @@ fun MediaViewerScreen(
                 .align(Alignment.BottomCenter),
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
-            if (media.type == MediaTypes.IMAGE) {
+            if (currentMedia.type == MediaTypes.IMAGE) {
                 ViewerActionButton(
                     icon = Icons.Outlined.Brush,
                     label = "Privacy Editor",
-                    onClick = { onOpenPrivacyEditor(media.id) }
+                    onClick = { onOpenPrivacyEditor(currentMedia.id) }
                 )
             }
             ViewerActionButton(
@@ -214,7 +211,7 @@ fun MediaViewerScreen(
                     scope.launch {
                         statusToast = "Uklanjanje EXIF metapodataka..."
                         val chooser = withContext(Dispatchers.IO) {
-                            val raw = repository.decryptFileToBytes(media.encryptedFileName)
+                            val raw = repository.decryptFileToBytes(currentMedia.encryptedFileName)
                             val clean = PrivacyImageProcessor.stripMetadataOnly(raw)
                             if (clean != null) {
                                 PrivacyImageProcessor.createSafeShareChooserIntent(
@@ -225,11 +222,8 @@ fun MediaViewerScreen(
                             } else null
                         }
                         statusToast = null
-                        if (chooser != null) {
-                            context.startActivity(chooser)
-                        } else {
-                            statusToast = "Nije moguće pripremiti sliku za dijeljenje"
-                        }
+                        if (chooser != null) context.startActivity(chooser)
+                        else statusToast = "Nije moguće pripremiti sliku za dijeljenje"
                     }
                 }
             )
@@ -248,10 +242,10 @@ fun MediaViewerScreen(
     }
 
     if (showEditDialog) {
-        var title by remember { mutableStateOf(media.title) }
-        var tags by remember { mutableStateOf(media.tagsCsv) }
-        var notes by remember { mutableStateOf(media.notes) }
-        var selectedAlbumId by remember { mutableStateOf(media.albumId) }
+        var title by remember(currentMedia.id) { mutableStateOf(currentMedia.title) }
+        var tags by remember(currentMedia.id) { mutableStateOf(currentMedia.tagsCsv) }
+        var notes by remember(currentMedia.id) { mutableStateOf(currentMedia.notes) }
+        var selectedAlbumId by remember(currentMedia.id) { mutableStateOf(currentMedia.albumId) }
         var albumDropdownExpanded by remember { mutableStateOf(false) }
 
         AlertDialog(
@@ -260,18 +254,8 @@ fun MediaViewerScreen(
             title = { Text("Detalji i organizacija") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = title,
-                        onValueChange = { title = it },
-                        label = { Text("Naziv") },
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = tags,
-                        onValueChange = { tags = it },
-                        label = { Text("Tagovi (odvojeni zarezom)") },
-                        singleLine = true
-                    )
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Naziv") }, singleLine = true)
+                    OutlinedTextField(value = tags, onValueChange = { tags = it }, label = { Text("Tagovi (odvojeni zarezom)") }, singleLine = true)
                     ExposedDropdownMenuBox(
                         expanded = albumDropdownExpanded,
                         onExpandedChange = { albumDropdownExpanded = it }
@@ -283,7 +267,7 @@ fun MediaViewerScreen(
                             readOnly = true,
                             label = { Text("Album") },
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(albumDropdownExpanded) },
-                            modifier = Modifier.menuAnchor()
+                            modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true)
                         )
                         ExposedDropdownMenu(
                             expanded = albumDropdownExpanded,
@@ -301,15 +285,10 @@ fun MediaViewerScreen(
                             }
                         }
                     }
-                    OutlinedTextField(
-                        value = notes,
-                        onValueChange = { notes = it },
-                        label = { Text("Bilješke") },
-                        minLines = 2
-                    )
+                    OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Bilješke") }, minLines = 2)
                     if (shareLogs.isNotEmpty()) {
                         Text(
-                            text = "Poslano partnerima (${shareLogs.size}): " +
+                            text = "Poslano (${shareLogs.size}): " +
                                 shareLogs.mapNotNull { log ->
                                     partners.find { it.id == log.partnerId }?.name?.let { n ->
                                         "$n (${formatDateTime(log.sharedAt)})"
@@ -325,20 +304,15 @@ fun MediaViewerScreen(
                 Button(
                     onClick = {
                         scope.launch {
-                            repository.updateMediaMetadata(media.id, title.ifBlank { media.title }, tags, notes)
-                            repository.assignMediaToAlbum(media.id, selectedAlbumId)
+                            repository.updateMediaMetadata(currentMedia.id, title.ifBlank { currentMedia.title }, tags, notes)
+                            repository.assignMediaToAlbum(currentMedia.id, selectedAlbumId)
                         }
                         showEditDialog = false
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = VaultColors.AccentBright,
-                        contentColor = VaultColors.BgPrimary
-                    )
+                    colors = ButtonDefaults.buttonColors(containerColor = VaultColors.AccentBright, contentColor = VaultColors.BgPrimary)
                 ) { Text("Spremi") }
             },
-            dismissButton = {
-                TextButton(onClick = { showEditDialog = false }) { Text("Odustani") }
-            }
+            dismissButton = { TextButton(onClick = { showEditDialog = false }) { Text("Odustani") } }
         )
     }
 
@@ -351,17 +325,9 @@ fun MediaViewerScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (partners.isEmpty()) {
-                        Text(
-                            "Prvo dodaj partnera u kartici 'Partneri'.",
-                            color = VaultColors.TextSecondary
-                        )
+                        Text("Prvo dodaj partnera u kartici 'Partneri'.", color = VaultColors.TextSecondary)
                     } else {
-                        OutlinedTextField(
-                            value = note,
-                            onValueChange = { note = it },
-                            label = { Text("Napomena (opcionalno)") },
-                            singleLine = true
-                        )
+                        OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Napomena (opcionalno)") }, singleLine = true)
                         partners.forEach { p ->
                             Row(
                                 modifier = Modifier
@@ -369,9 +335,7 @@ fun MediaViewerScreen(
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(VaultColors.SurfaceElevated)
                                     .clickable {
-                                        scope.launch {
-                                            repository.logSharedMedia(p.id, media.id, note = note)
-                                        }
+                                        scope.launch { repository.logSharedMedia(p.id, currentMedia.id, note = note) }
                                         showLogPartnerDialog = false
                                     }
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -384,9 +348,7 @@ fun MediaViewerScreen(
                     }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { showLogPartnerDialog = false }) { Text("Zatvori") }
-            }
+            confirmButton = { TextButton(onClick = { showLogPartnerDialog = false }) { Text("Zatvori") } }
         )
     }
 
@@ -399,18 +361,53 @@ fun MediaViewerScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        val wasLast = imageItems.size <= 1
                         scope.launch {
-                            repository.deleteMediaItem(media)
-                            onBack()
+                            repository.deleteMediaItem(currentMedia)
+                            if (wasLast) onBack()
                         }
+                        showDeleteConfirm = false
                     }
                 ) { Text("Obriši", color = VaultColors.Danger) }
             },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) { Text("Odustani") }
-            }
+            dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Odustani") } }
         )
     }
+}
+
+@Composable
+private fun ZoomableEncryptedImage(
+    item: MediaItemEntity,
+    imageLoader: ImageLoader,
+    onZoomChanged: (Boolean) -> Unit
+) {
+    var scale by remember(item.id) { mutableFloatStateOf(1f) }
+    var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
+    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+        val nextScale = (scale * zoomChange).coerceIn(1f, 5f)
+        scale = nextScale
+        offset = if (nextScale > 1.02f) offset + panChange else Offset.Zero
+        onZoomChanged(nextScale > 1.02f)
+    }
+    val modelKey = remember(item.encryptedFileName, item.type) {
+        EncryptedMediaKey(item.encryptedFileName, isGif = item.type == MediaTypes.GIF)
+    }
+
+    AsyncImage(
+        model = modelKey,
+        imageLoader = imageLoader,
+        contentDescription = item.title,
+        contentScale = ContentScale.Fit,
+        modifier = Modifier
+            .fillMaxSize()
+            .transformable(state = transformState)
+            .graphicsLayer(
+                scaleX = scale,
+                scaleY = scale,
+                translationX = offset.x,
+                translationY = offset.y
+            )
+    )
 }
 
 @Composable

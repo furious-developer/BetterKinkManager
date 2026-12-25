@@ -1,13 +1,16 @@
 package com.privatno.trezor.ui.media
 
 import android.app.Activity
+import android.content.Context
 import android.content.pm.ActivityInfo
+import android.media.AudioManager
 import androidx.annotation.OptIn
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,7 +30,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.BookmarkAdd
+import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -38,8 +44,9 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Replay10
 import androidx.compose.material.icons.outlined.ScreenRotation
-import androidx.compose.material.icons.outlined.VolumeOff
-import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.SkipNext
+import androidx.compose.material.icons.outlined.SkipPrevious
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,6 +54,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -73,26 +81,29 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
+import com.privatno.trezor.data.ImportResult
 import com.privatno.trezor.data.VaultRepository
 import com.privatno.trezor.media.EncryptedExoDataSource
 import com.privatno.trezor.media.EncryptedExoDataSourceFactory
+import com.privatno.trezor.media.VideoTrimmerAndSafeShare
 import com.privatno.trezor.ui.theme.VaultColors
 import com.privatno.trezor.ui.theme.formatDurationMs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Pro Enkriptirani Video Player (Media3 ExoPlayer):
- * - O(1) streaming izravno iz Chunked AES-256-GCM datoteke bez raspakiravanja na disk
- * - Resume playback (nastavlja gdje si stao)
- * - Hold-to-2x speed (drži prst na videu za privremeno 2x ubrzanje)
- * - Oznake scena (Timestamp Bookmarks)
- * - A-B Loop (ponavljanje omiljene scene)
- * - Custom Thumbnail (postavi trenutni kadar kao naslovnu sličicu)
+ * Pro Video Player v2 (Media3 ExoPlayer):
+ * - O(1) streaming izravno iz Chunked AES-256-GCM datoteke
+ * - Resume playback, Hold-to-2x, Oznake scena, A-B Loop, Custom Thumbnail
+ * - VLC-style vertikalne geste (lijevo svjetlina, desno glasnoća)
+ * - Playlist Auto-Next / Prethodni-Sljedeći video
+ * - Lossless Video Trimmer (izrezivanje kratkih klipova izravno u trezor)
+ * - Video Safe Share (remux bez GPS/metapodataka)
  */
 @OptIn(UnstableApi::class)
 @kotlin.OptIn(ExperimentalFoundationApi::class)
@@ -104,17 +115,23 @@ fun VideoPlayerScreen(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
     val scope = rememberCoroutineScope()
 
-    val item by repository.observeMediaById(mediaId).collectAsState(initial = null)
-    val bookmarks by repository.observeVideoBookmarks(mediaId).collectAsState(initial = emptyList())
+    val allVideos by repository.observeVideos().collectAsState(initial = emptyList())
+    var activeMediaId by remember(mediaId) { mutableStateOf(mediaId) }
+    val item by repository.observeMediaById(activeMediaId).collectAsState(initial = null)
+    val bookmarks by repository.observeVideoBookmarks(activeMediaId).collectAsState(initial = emptyList())
+
+    val currentIndex = remember(allVideos, activeMediaId) {
+        allVideos.indexOfFirst { it.id == activeMediaId }
+    }
+    val hasPrev = currentIndex > 0
+    val hasNext = currentIndex >= 0 && currentIndex < allVideos.lastIndex
 
     val media = item
     if (media == null) {
-        Box(
-            modifier = Modifier.fillMaxSize().background(Color.Black),
-            contentAlignment = Alignment.Center
-        ) {
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
             Text("Učitavanje videa...", color = VaultColors.TextSecondary)
         }
         return
@@ -127,7 +144,6 @@ fun VideoPlayerScreen(
         ExoPlayer.Builder(context).build().apply {
             setMediaSource(source)
             prepare()
-            // Resume playback ako postoji spremljena pozicija
             if (media.lastPositionMs > 3000L && (media.durationMs == 0L || media.lastPositionMs < media.durationMs - 5000L)) {
                 seekTo(media.lastPositionMs)
             }
@@ -136,27 +152,43 @@ fun VideoPlayerScreen(
     }
 
     var isPlaying by remember { mutableStateOf(true) }
-    var currentPosMs by remember { mutableLongStateOf(media.lastPositionMs) }
-    var durationMs by remember { mutableLongStateOf(media.durationMs.coerceAtLeast(1L)) }
+    var currentPosMs by remember(media.id) { mutableLongStateOf(media.lastPositionMs) }
+    var durationMs by remember(media.id) { mutableLongStateOf(media.durationMs.coerceAtLeast(1L)) }
     var baseSpeed by remember { mutableFloatStateOf(1.0f) }
     var isHold2x by remember { mutableStateOf(false) }
     var isMuted by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(true) }
     var isLandscape by remember { mutableStateOf(false) }
+    var brightnessLevel by remember {
+        mutableFloatStateOf(activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: 0.55f)
+    }
 
-    var loopStartMs by remember { mutableStateOf<Long?>(null) }
-    var loopEndMs by remember { mutableStateOf<Long?>(null) }
+    var loopStartMs by remember(media.id) { mutableStateOf<Long?>(null) }
+    var loopEndMs by remember(media.id) { mutableStateOf<Long?>(null) }
 
     var showAddBookmarkDialog by remember { mutableStateOf(false) }
+    var showTrimDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
 
-    // Zabilježi pregled (playCount)
     LaunchedEffect(media.id) {
         repository.incrementPlayCount(media.id)
     }
 
-    // Periodično osvježavanje vremena, A-B loop i spremanje Resume pozicije
+    // Playlist Auto-Next kad video dođe do kraja (ako nije aktivan A-B Loop)
+    DisposableEffect(exoPlayer, hasNext) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && loopStartMs == null && hasNext) {
+                    val next = allVideos.getOrNull(currentIndex + 1)
+                    if (next != null) activeMediaId = next.id
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose { exoPlayer.removeListener(listener) }
+    }
+
     LaunchedEffect(exoPlayer) {
         var tick = 0
         while (true) {
@@ -189,11 +221,19 @@ fun VideoPlayerScreen(
     DisposableEffect(exoPlayer) {
         onDispose {
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-            scope.launch {
-                runCatching { repository.updatePlaybackPosition(media.id, pos) }
-            }
+            scope.launch { runCatching { repository.updatePlaybackPosition(media.id, pos) } }
             exoPlayer.release()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            activity?.window?.let { w ->
+                val lp = w.attributes
+                lp.screenBrightness = -1f
+                w.attributes = lp
+            }
         }
     }
 
@@ -210,9 +250,10 @@ fun VideoPlayerScreen(
                     keepScreenOn = true
                 }
             },
+            update = { pv -> pv.player = exoPlayer },
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(Unit) {
+                .pointerInput(media.id) {
                     detectTapGestures(
                         onTap = { showControls = !showControls },
                         onDoubleTap = { offset ->
@@ -236,9 +277,45 @@ fun VideoPlayerScreen(
                         }
                     )
                 }
+                .pointerInput(media.id) {
+                    var dragStartX = 0f
+                    var volAccum = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { pos ->
+                            dragStartX = pos.x
+                            volAccum = 0f
+                        },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            val deltaNorm = -dragAmount / size.height.coerceAtLeast(1)
+                            if (dragStartX < size.width / 2f) {
+                                // Lijeva strana: Svjetlina zaslona
+                                brightnessLevel = (brightnessLevel + deltaNorm * 1.4f).coerceIn(0.05f, 1.0f)
+                                activity?.window?.let { w ->
+                                    val lp = w.attributes
+                                    lp.screenBrightness = brightnessLevel
+                                    w.attributes = lp
+                                }
+                                feedbackBanner = "Svjetlina ${(brightnessLevel * 100).toInt()}%"
+                            } else {
+                                // Desna strana: Glasnoća
+                                val am = audioManager ?: return@detectVerticalDragGestures
+                                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                volAccum += deltaNorm * maxVol * 1.3f
+                                if (kotlin.math.abs(volAccum) >= 1f) {
+                                    val step = volAccum.toInt()
+                                    volAccum -= step
+                                    val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                    val next = (cur + step).coerceIn(0, maxVol)
+                                    am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
+                                    feedbackBanner = "Glasnoća ${(next * 100 / maxVol)}%"
+                                }
+                            }
+                        }
+                    )
+                }
         )
 
-        // Indikator za Hold-to-2x
         if (isHold2x) {
             Box(
                 modifier = Modifier
@@ -272,7 +349,7 @@ fun VideoPlayerScreen(
                     .fillMaxWidth()
                     .background(Color.Black.copy(alpha = 0.65f))
                     .statusBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
                     .align(Alignment.TopCenter),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -287,6 +364,31 @@ fun VideoPlayerScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                IconButton(onClick = { showTrimDialog = true }) {
+                    Icon(Icons.Outlined.ContentCut, contentDescription = "Izreži klip", tint = Color.White)
+                }
+                IconButton(
+                    onClick = {
+                        scope.launch {
+                            feedbackBanner = "Priprema Safe Share videa (bez metapodataka)..."
+                            val chooser = VideoTrimmerAndSafeShare.createSafeShareVideoIntent(
+                                context = context,
+                                repository = repository,
+                                sourceItem = media,
+                                startMs = loopStartMs ?: 0L,
+                                endMs = loopEndMs ?: Long.MAX_VALUE
+                            )
+                            if (chooser != null) {
+                                feedbackBanner = null
+                                context.startActivity(chooser)
+                            } else {
+                                feedbackBanner = "Format videa nije podržan za Safe Share remux."
+                            }
+                        }
+                    }
+                ) {
+                    Icon(Icons.Outlined.Share, contentDescription = "Safe Share video", tint = Color.White)
+                }
                 IconButton(
                     onClick = {
                         scope.launch {
@@ -309,7 +411,7 @@ fun VideoPlayerScreen(
                 }
             }
 
-            // Donje kontrole (Oznake scena + Seekbar + Brzina + A-B Loop)
+            // Donje kontrole
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -318,7 +420,6 @@ fun VideoPlayerScreen(
                     .padding(horizontal = 12.dp, vertical = 8.dp)
                     .align(Alignment.BottomCenter)
             ) {
-                // Traka oznaka scena (Timestamp Bookmarks)
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(vertical = 4.dp),
@@ -333,12 +434,7 @@ fun VideoPlayerScreen(
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                Icons.Outlined.BookmarkAdd,
-                                contentDescription = "Označi scenu",
-                                tint = VaultColors.AccentBright,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            Icon(Icons.Outlined.BookmarkAdd, contentDescription = "Označi scenu", tint = VaultColors.AccentBright, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Označi scenu", color = VaultColors.AccentBright, style = MaterialTheme.typography.labelMedium)
                         }
@@ -357,25 +453,13 @@ fun VideoPlayerScreen(
                                 )
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
-                            Text(
-                                text = "${formatDurationMs(bm.positionMs)} ${bm.label}",
-                                color = VaultColors.TextPrimary,
-                                style = MaterialTheme.typography.labelMedium
-                            )
+                            Text("${formatDurationMs(bm.positionMs)} ${bm.label}", color = VaultColors.TextPrimary, style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
 
-                // Seekbar
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        formatDurationMs(currentPosMs),
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelMedium
-                    )
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(formatDurationMs(currentPosMs), color = Color.White, style = MaterialTheme.typography.labelMedium)
                     Slider(
                         value = currentPosMs.toFloat().coerceIn(0f, durationMs.toFloat()),
                         onValueChange = { pos ->
@@ -390,20 +474,14 @@ fun VideoPlayerScreen(
                         ),
                         modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
                     )
-                    Text(
-                        formatDurationMs(durationMs),
-                        color = VaultColors.TextSecondary,
-                        style = MaterialTheme.typography.labelMedium
-                    )
+                    Text(formatDurationMs(durationMs), color = VaultColors.TextSecondary, style = MaterialTheme.typography.labelMedium)
                 }
 
-                // Glavni gumbi reprodukcije + A-B Loop + Brzina + Rotacija
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Brzina
                     Text(
                         text = "${baseSpeed}×",
                         color = VaultColors.AccentBright,
@@ -413,20 +491,16 @@ fun VideoPlayerScreen(
                             .background(VaultColors.SurfaceElevated)
                             .clickable {
                                 val speeds = listOf(0.5f, 1.0f, 1.25f, 1.5f, 2.0f)
-                                val nextIdx = (speeds.indexOf(baseSpeed) + 1) % speeds.size
-                                baseSpeed = speeds[nextIdx]
+                                baseSpeed = speeds[(speeds.indexOf(baseSpeed) + 1) % speeds.size]
                                 exoPlayer.playbackParameters = PlaybackParameters(baseSpeed)
                             }
-                            .padding(horizontal = 9.dp, vertical = 6.dp)
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
                     )
 
-                    // A-B Loop gumb
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                if (loopStartMs != null) VaultColors.AccentBright else VaultColors.SurfaceElevated
-                            )
+                            .background(if (loopStartMs != null) VaultColors.AccentBright else VaultColors.SurfaceElevated)
                             .clickable {
                                 when {
                                     loopStartMs == null -> {
@@ -437,46 +511,49 @@ fun VideoPlayerScreen(
                                         val end = exoPlayer.currentPosition
                                         if (end > loopStartMs!! + 500L) {
                                             loopEndMs = end
-                                            feedbackBanner = "A-B Loop aktivan (${formatDurationMs(loopStartMs!!)} – ${formatDurationMs(end)})"
+                                            feedbackBanner = "A-B Loop aktivan"
                                         } else {
-                                            loopStartMs = null
-                                            loopEndMs = null
+                                            loopStartMs = null; loopEndMs = null
                                         }
                                     }
                                     else -> {
-                                        loopStartMs = null
-                                        loopEndMs = null
+                                        loopStartMs = null; loopEndMs = null
                                         feedbackBanner = "A-B Loop isključen"
                                     }
                                 }
                             }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                            .padding(horizontal = 7.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val fg = if (loopStartMs != null) VaultColors.BgPrimary else VaultColors.TextPrimary
-                        Icon(Icons.Outlined.Repeat, contentDescription = "A-B Loop", tint = fg, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.Repeat, contentDescription = "A-B Loop", tint = fg, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(3.dp))
                         Text(
                             text = when {
                                 loopStartMs == null -> "A-B"
-                                loopEndMs == null -> "Postavi B"
-                                else -> "A-B ON"
+                                loopEndMs == null -> "B?"
+                                else -> "ON"
                             },
                             color = fg,
                             style = MaterialTheme.typography.labelMedium
                         )
                     }
 
-                    // -10s / Play-Pause / +10s
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = {
-                            exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
-                        }) {
+                        IconButton(
+                            onClick = { allVideos.getOrNull(currentIndex - 1)?.let { activeMediaId = it.id } },
+                            enabled = hasPrev,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(Icons.Outlined.SkipPrevious, contentDescription = "Prethodni", tint = if (hasPrev) Color.White else VaultColors.TextSecondary)
+                        }
+                        IconButton(
+                            onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) },
+                            modifier = Modifier.size(36.dp)
+                        ) {
                             Icon(Icons.Outlined.Replay10, contentDescription = "-10s", tint = Color.White)
                         }
-                        IconButton(onClick = {
-                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                        }) {
+                        IconButton(onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() }) {
                             Icon(
                                 if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
                                 contentDescription = "Play/Pause",
@@ -484,39 +561,116 @@ fun VideoPlayerScreen(
                                 modifier = Modifier.size(34.dp)
                             )
                         }
-                        IconButton(onClick = {
-                            exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(durationMs))
-                        }) {
+                        IconButton(
+                            onClick = { exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(durationMs)) },
+                            modifier = Modifier.size(36.dp)
+                        ) {
                             Icon(Icons.Outlined.Forward10, contentDescription = "+10s", tint = Color.White)
+                        }
+                        IconButton(
+                            onClick = { allVideos.getOrNull(currentIndex + 1)?.let { activeMediaId = it.id } },
+                            enabled = hasNext,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(Icons.Outlined.SkipNext, contentDescription = "Sljedeći", tint = if (hasNext) Color.White else VaultColors.TextSecondary)
                         }
                     }
 
-                    // Mute & Rotacija
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = {
-                            isMuted = !isMuted
-                            exoPlayer.volume = if (isMuted) 0f else 1f
-                        }) {
+                        IconButton(
+                            onClick = {
+                                isMuted = !isMuted
+                                exoPlayer.volume = if (isMuted) 0f else 1f
+                            },
+                            modifier = Modifier.size(36.dp)
+                        ) {
                             Icon(
-                                if (isMuted) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
+                                if (isMuted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
                                 contentDescription = "Zvuk",
                                 tint = Color.White
                             )
                         }
-                        IconButton(onClick = {
-                            isLandscape = !isLandscape
-                            activity?.requestedOrientation = if (isLandscape) {
-                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                            } else {
-                                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                            }
-                        }) {
+                        IconButton(
+                            onClick = {
+                                isLandscape = !isLandscape
+                                activity?.requestedOrientation = if (isLandscape) {
+                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                } else {
+                                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                }
+                            },
+                            modifier = Modifier.size(36.dp)
+                        ) {
                             Icon(Icons.Outlined.ScreenRotation, contentDescription = "Rotiraj", tint = Color.White)
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showTrimDialog) {
+        val totalF = durationMs.toFloat().coerceAtLeast(1000f)
+        val initStart = (loopStartMs ?: currentPosMs).toFloat().coerceIn(0f, totalF - 500f)
+        val initEnd = (loopEndMs ?: (initStart + 20_000f)).toFloat().coerceIn(initStart + 500f, totalF)
+        var range by remember(media.id) { mutableStateOf(initStart..initEnd) }
+        var clipTitle by remember(media.id) { mutableStateOf("${media.title}_klip") }
+        var trimming by remember { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = { if (!trimming) showTrimDialog = false },
+            containerColor = VaultColors.Surface,
+            title = { Text("Izreži kratki klip u trezor") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Od ${formatDurationMs(range.start.toLong())} do ${formatDurationMs(range.endInclusive.toLong())} (trajanje: ${formatDurationMs((range.endInclusive - range.start).toLong())})",
+                        color = VaultColors.AccentBright,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    RangeSlider(
+                        value = range,
+                        onValueChange = { range = it },
+                        valueRange = 0f..totalF
+                    )
+                    OutlinedTextField(
+                        value = clipTitle,
+                        onValueChange = { clipTitle = it },
+                        label = { Text("Naziv klipa") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !trimming,
+                    onClick = {
+                        trimming = true
+                        scope.launch {
+                            val res = VideoTrimmerAndSafeShare.trimEncryptedVideoToVault(
+                                context = context,
+                                repository = repository,
+                                sourceItem = media,
+                                startMs = range.start.toLong(),
+                                endMs = range.endInclusive.toLong(),
+                                clipTitle = clipTitle
+                            )
+                            trimming = false
+                            showTrimDialog = false
+                            feedbackBanner = when (res) {
+                                is ImportResult.Imported -> "Klip spremljen u mapu 'Uređeni videi'!"
+                                is ImportResult.Duplicate -> "Identičan klip već postoji."
+                                is ImportResult.Failed -> res.reason
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = VaultColors.AccentBright, contentColor = VaultColors.BgPrimary)
+                ) { Text(if (trimming) "Izrezivanje..." else "Spremi klip") }
+            },
+            dismissButton = {
+                TextButton(enabled = !trimming, onClick = { showTrimDialog = false }) { Text("Odustani") }
+            }
+        )
     }
 
     if (showAddBookmarkDialog) {
@@ -526,31 +680,17 @@ fun VideoPlayerScreen(
             onDismissRequest = { showAddBookmarkDialog = false },
             containerColor = VaultColors.Surface,
             title = { Text("Označi scenu (${formatDurationMs(snapPos)})") },
-            text = {
-                OutlinedTextField(
-                    value = label,
-                    onValueChange = { label = it },
-                    label = { Text("Naziv scene (npr. Favorit)") },
-                    singleLine = true
-                )
-            },
+            text = { OutlinedTextField(value = label, onValueChange = { label = it }, label = { Text("Naziv scene") }, singleLine = true) },
             confirmButton = {
                 Button(
                     onClick = {
-                        scope.launch {
-                            repository.addVideoBookmark(media.id, snapPos, label.ifBlank { "Scena" })
-                        }
+                        scope.launch { repository.addVideoBookmark(media.id, snapPos, label.ifBlank { "Scena" }) }
                         showAddBookmarkDialog = false
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = VaultColors.AccentBright,
-                        contentColor = VaultColors.BgPrimary
-                    )
+                    colors = ButtonDefaults.buttonColors(containerColor = VaultColors.AccentBright, contentColor = VaultColors.BgPrimary)
                 ) { Text("Spremi") }
             },
-            dismissButton = {
-                TextButton(onClick = { showAddBookmarkDialog = false }) { Text("Odustani") }
-            }
+            dismissButton = { TextButton(onClick = { showAddBookmarkDialog = false }) { Text("Odustani") } }
         )
     }
 
@@ -571,9 +711,7 @@ fun VideoPlayerScreen(
                     }
                 ) { Text("Obriši", color = VaultColors.Danger) }
             },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) { Text("Odustani") }
-            }
+            dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Odustani") } }
         )
     }
 }

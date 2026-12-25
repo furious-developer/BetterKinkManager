@@ -5,6 +5,8 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PersistableBundle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -53,33 +55,12 @@ private val NeutralDarkColorScheme = darkColorScheme(
 )
 
 private val VaultTypography = Typography(
-    headlineMedium = TextStyle(
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 24.sp,
-        letterSpacing = (-0.3).sp
-    ),
-    titleLarge = TextStyle(
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 19.sp
-    ),
-    titleMedium = TextStyle(
-        fontWeight = FontWeight.Medium,
-        fontSize = 16.sp
-    ),
-    bodyLarge = TextStyle(
-        fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
-        lineHeight = 22.sp
-    ),
-    bodyMedium = TextStyle(
-        fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 20.sp
-    ),
-    labelMedium = TextStyle(
-        fontWeight = FontWeight.Medium,
-        fontSize = 12.sp
-    )
+    headlineMedium = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 24.sp, letterSpacing = (-0.3).sp),
+    titleLarge = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 19.sp),
+    titleMedium = TextStyle(fontWeight = FontWeight.Medium, fontSize = 16.sp),
+    bodyLarge = TextStyle(fontWeight = FontWeight.Normal, fontSize = 15.sp, lineHeight = 22.sp),
+    bodyMedium = TextStyle(fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 20.sp),
+    labelMedium = TextStyle(fontWeight = FontWeight.Medium, fontSize = 12.sp)
 )
 
 @Composable
@@ -119,8 +100,21 @@ fun formatDateTime(timestamp: Long): String {
     return sdf.format(Date(timestamp))
 }
 
-fun copySensitiveToClipboard(context: Context, label: String, text: String) {
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+private val clipboardHandler = Handler(Looper.getMainLooper())
+private var pendingClipboardWipe: Runnable? = null
+
+/**
+ * Kopira osjetljiv tekst uz EXTRA_IS_SENSITIVE i zakazuje automatsko brisanje međuspremnika
+ * nakon [autoWipeSeconds] sekundi (0 = isključeno).
+ */
+fun copySensitiveToClipboard(
+    context: Context,
+    label: String,
+    text: String,
+    autoWipeSeconds: Int = 30
+) {
+    val appCtx = context.applicationContext
+    val cm = appCtx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     val clip = ClipData.newPlainText(label, text)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         clip.description.extras = PersistableBundle().apply {
@@ -128,4 +122,19 @@ fun copySensitiveToClipboard(context: Context, label: String, text: String) {
         }
     }
     cm.setPrimaryClip(clip)
+
+    pendingClipboardWipe?.let { clipboardHandler.removeCallbacks(it) }
+    if (autoWipeSeconds > 0) {
+        val wipeTask = Runnable {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    cm.clearPrimaryClip()
+                } else {
+                    cm.setPrimaryClip(ClipData.newPlainText("", ""))
+                }
+            }
+        }
+        pendingClipboardWipe = wipeTask
+        clipboardHandler.postDelayed(wipeTask, autoWipeSeconds * 1000L)
+    }
 }

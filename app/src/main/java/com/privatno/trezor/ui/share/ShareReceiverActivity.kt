@@ -89,9 +89,11 @@ class ShareReceiverActivity : FragmentActivity() {
                             biometricAvailable = settings.biometricEnabled,
                             onTryPin = { pin ->
                                 val res = app.sessionManager.unlockWithPin(pin)
-                                if (res != UnlockResult.INVALID_PIN) {
+                                if (res == UnlockResult.REAL_UNLOCKED || res == UnlockResult.DECOY_UNLOCKED) {
                                     app.intruderManager.resetFailureCounter()
                                     app.onVaultUnlocked()
+                                } else if (res == UnlockResult.WIPED_BY_AUTO_WIPE) {
+                                    app.lockVaultImmediately()
                                 }
                                 res
                             },

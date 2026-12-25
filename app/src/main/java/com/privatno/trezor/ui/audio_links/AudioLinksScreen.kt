@@ -449,7 +449,12 @@ fun AudioLinksScreen(repository: VaultRepository) {
                                         horizontalArrangement = Arrangement.End
                                     ) {
                                         IconButton(onClick = {
-                                            copySensitiveToClipboard(context, "Link", bm.url)
+                                            copySensitiveToClipboard(
+                                                context,
+                                                "Link",
+                                                bm.url,
+                                                autoWipeSeconds = repository.sessionManager.settings.value.clipboardAutoWipeSeconds
+                                            )
                                         }) {
                                             Icon(Icons.Outlined.ContentCopy, contentDescription = "Kopiraj URL", tint = VaultColors.AccentBright)
                                         }

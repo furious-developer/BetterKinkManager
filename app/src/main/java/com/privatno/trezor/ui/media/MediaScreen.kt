@@ -9,6 +9,7 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,15 +32,19 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Casino
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Favorite
+import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -111,8 +116,16 @@ fun MediaScreen(
 
     var selectedFilter by remember { mutableStateOf(MediaFilter.ALL) }
     var selectedAlbumId by remember { mutableStateOf<String?>(null) }
+    var selectedTag by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var showSearch by remember { mutableStateOf(false) }
+
+    // v2.0 Multi-Select stanje
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val inSelectionMode = selectedIds.isNotEmpty()
+    var showBatchTagDialog by remember { mutableStateOf(false) }
+    var showBatchAlbumDialog by remember { mutableStateOf(false) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
 
     var importing by remember { mutableStateOf(false) }
     var importProgressText by remember { mutableStateOf("") }
@@ -121,6 +134,18 @@ fun MediaScreen(
 
     var showCreateAlbumDialog by remember { mutableStateOf(false) }
     var albumToDelete by remember { mutableStateOf<AlbumEntity?>(null) }
+
+    // v2.0 Klikabilni Tag Cloud (najčešći tagovi)
+    val tagCloud = remember(mediaList) {
+        val counts = linkedMapOf<String, Int>()
+        mediaList.forEach { m ->
+            m.tagList().forEach { tag ->
+                val norm = tag.lowercase()
+                counts[norm] = (counts[norm] ?: 0) + 1
+            }
+        }
+        counts.entries.sortedByDescending { it.value }.take(20).map { it.key to it.value }
+    }
 
     val deleteOriginalLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
@@ -165,9 +190,10 @@ fun MediaScreen(
         }
     }
 
-    val filteredItems = remember(mediaList, selectedFilter, selectedAlbumId, searchQuery, sharedSet) {
+    val filteredItems = remember(mediaList, selectedFilter, selectedAlbumId, selectedTag, searchQuery, sharedSet) {
         val base = mediaList.filter { item ->
             val albumOk = selectedAlbumId == null || item.albumId == selectedAlbumId
+            val tagOk = selectedTag == null || item.tagList().any { it.equals(selectedTag, ignoreCase = true) }
             val filterOk = when (selectedFilter) {
                 MediaFilter.ALL -> true
                 MediaFilter.IMAGES -> item.type == MediaTypes.IMAGE
@@ -183,24 +209,22 @@ fun MediaScreen(
                 item.title.lowercase().contains(query) ||
                 item.tagsCsv.lowercase().contains(query) ||
                 item.notes.lowercase().contains(query)
-            albumOk && filterOk && queryOk
+            albumOk && tagOk && filterOk && queryOk
         }
-        if (selectedFilter == MediaFilter.MOST_WATCHED) {
-            base.sortedByDescending { it.playCount }
-        } else {
-            base
-        }
+        if (selectedFilter == MediaFilter.MOST_WATCHED) base.sortedByDescending { it.playCount } else base
     }
 
     Scaffold(
         containerColor = VaultColors.BgPrimary,
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { importLauncher.launch(arrayOf("image/*", "video/*")) },
-                containerColor = VaultColors.AccentBright,
-                contentColor = VaultColors.BgPrimary
-            ) {
-                Icon(Icons.Outlined.Add, contentDescription = "Uvezi medije")
+            if (!inSelectionMode) {
+                FloatingActionButton(
+                    onClick = { importLauncher.launch(arrayOf("image/*", "video/*")) },
+                    containerColor = VaultColors.AccentBright,
+                    contentColor = VaultColors.BgPrimary
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = "Uvezi medije")
+                }
             }
         }
     ) { innerPadding ->
@@ -209,56 +233,98 @@ fun MediaScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Zaglavlje
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Mediji (${filteredItems.size})",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = VaultColors.TextPrimary
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { showSearch = !showSearch; if (!showSearch) searchQuery = "" }) {
-                        Icon(
-                            if (showSearch) Icons.Outlined.Close else Icons.Outlined.Search,
-                            contentDescription = "Pretraži",
-                            tint = VaultColors.AccentBright
+            if (inSelectionMode) {
+                // Kontekstna Multi-Select traka
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(VaultColors.SurfaceElevated)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { selectedIds = emptySet() }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Odustani", tint = VaultColors.TextPrimary)
+                        }
+                        Text(
+                            text = "Odabrano: ${selectedIds.size}",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = VaultColors.TextPrimary
                         )
                     }
-                    IconButton(
-                        onClick = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = {
+                            selectedIds = if (selectedIds.size == filteredItems.size) {
+                                emptySet()
+                            } else {
+                                filteredItems.map { it.id }.toSet()
+                            }
+                        }) {
+                            Icon(Icons.Outlined.SelectAll, contentDescription = "Označi sve", tint = VaultColors.AccentBright)
+                        }
+                        IconButton(onClick = { showBatchTagDialog = true }) {
+                            Icon(Icons.Outlined.Label, contentDescription = "Dodaj tagove", tint = VaultColors.AccentBright)
+                        }
+                        IconButton(onClick = { showBatchAlbumDialog = true }) {
+                            Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = "U album", tint = VaultColors.AccentBright)
+                        }
+                        IconButton(onClick = {
+                            val ids = selectedIds
                             scope.launch {
-                                val randomVid = repository.getRandomVideo()
-                                if (randomVid != null) {
-                                    onOpenVideo(randomVid.id)
-                                } else {
-                                    lastImportSummary = "Nema videa za nasumični odabir."
+                                repository.batchSetFavorite(ids, true)
+                                selectedIds = emptySet()
+                                lastImportSummary = "Označeno kao favoriti (${ids.size})."
+                            }
+                        }) {
+                            Icon(Icons.Outlined.Favorite, contentDescription = "Favoriti", tint = VaultColors.AccentBright)
+                        }
+                        IconButton(onClick = { showBatchDeleteConfirm = true }) {
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Obriši", tint = VaultColors.Danger)
+                        }
+                    }
+                }
+            } else {
+                // Standardno zaglavlje
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Mediji (${filteredItems.size})",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = VaultColors.TextPrimary
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { showSearch = !showSearch; if (!showSearch) searchQuery = "" }) {
+                            Icon(
+                                if (showSearch) Icons.Outlined.Close else Icons.Outlined.Search,
+                                contentDescription = "Pretraži",
+                                tint = VaultColors.AccentBright
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    val randomVid = repository.getRandomVideo()
+                                    if (randomVid != null) onOpenVideo(randomVid.id)
+                                    else lastImportSummary = "Nema videa za nasumični odabir."
                                 }
                             }
+                        ) {
+                            Icon(Icons.Outlined.Casino, contentDescription = "Nasumični video", tint = VaultColors.AccentBright)
                         }
-                    ) {
-                        Icon(
-                            Icons.Outlined.Casino,
-                            contentDescription = "Nasumični video (Shuffle)",
-                            tint = VaultColors.AccentBright
-                        )
-                    }
-                    IconButton(onClick = onOpenSecretCamera) {
-                        Icon(
-                            Icons.Outlined.CameraAlt,
-                            contentDescription = "Tajna kamera",
-                            tint = VaultColors.AccentBright
-                        )
+                        IconButton(onClick = onOpenSecretCamera) {
+                            Icon(Icons.Outlined.CameraAlt, contentDescription = "Tajna kamera", tint = VaultColors.AccentBright)
+                        }
                     }
                 }
             }
 
-            if (showSearch) {
+            if (showSearch && !inSelectionMode) {
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
@@ -305,7 +371,6 @@ fun MediaScreen(
                 }
             }
 
-            // Opcija brisanja originala iz galerije nakon uvoza
             if (urisPendingOriginalDelete.isNotEmpty()) {
                 Row(
                     modifier = Modifier
@@ -354,7 +419,7 @@ fun MediaScreen(
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(vertical = 4.dp)
+                modifier = Modifier.padding(vertical = 3.dp)
             ) {
                 items(MediaFilter.entries) { filter ->
                     FilterChip(
@@ -376,7 +441,7 @@ fun MediaScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(bottom = 6.dp)
+                modifier = Modifier.padding(bottom = 4.dp)
             ) {
                 item {
                     FilterChip(
@@ -409,30 +474,59 @@ fun MediaScreen(
                 }
                 item {
                     IconButton(onClick = { showCreateAlbumDialog = true }, modifier = Modifier.size(32.dp)) {
-                        Icon(
-                            Icons.Outlined.CreateNewFolder,
-                            contentDescription = "Novi album",
-                            tint = VaultColors.Accent
-                        )
+                        Icon(Icons.Outlined.CreateNewFolder, contentDescription = "Novi album", tint = VaultColors.Accent)
                     }
                 }
             }
 
-            // Grid medija
-            if (filteredItems.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
+            // v2.0 Klikabilni Tag Cloud
+            if (tagCloud.isNotEmpty()) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(bottom = 6.dp)
                 ) {
+                    if (selectedTag != null) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(VaultColors.Danger.copy(alpha = 0.25f))
+                                    .combinedClickable(onClick = { selectedTag = null })
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("✕ #$selectedTag", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextPrimary)
+                            }
+                        }
+                    }
+                    items(tagCloud, key = { it.first }) { (tag, cnt) ->
+                        val active = selectedTag.equals(tag, ignoreCase = true)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (active) VaultColors.AccentBright else VaultColors.Surface)
+                                .combinedClickable(
+                                    onClick = { selectedTag = if (active) null else tag }
+                                )
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "#$tag ($cnt)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (active) VaultColors.BgPrimary else VaultColors.TextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (filteredItems.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
-                        Text(
-                            text = "Nema medija za ovaj prikaz",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = VaultColors.TextSecondary
-                        )
+                        Text("Nema medija za ovaj prikaz", style = MaterialTheme.typography.titleMedium, color = VaultColors.TextSecondary)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Dodirni '+' za uvoz slika/GIF-ova/videa ili ikonu kamere za Tajnu kameru.",
+                            "Dodirni '+' za uvoz, kameru za Tajnu kameru ili drži prst na stavci za grupni odabir.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = VaultColors.TextSecondary
                         )
@@ -447,13 +541,23 @@ fun MediaScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(filteredItems, key = { it.id }) { item ->
+                        val isSelected = item.id in selectedIds
                         MediaGridTile(
                             item = item,
                             isShared = item.id in sharedSet,
+                            isSelected = isSelected,
+                            inSelectionMode = inSelectionMode,
                             imageLoader = imageLoader,
                             onClick = {
-                                if (item.type == MediaTypes.VIDEO) onOpenVideo(item.id)
-                                else onOpenImage(item.id)
+                                if (inSelectionMode) {
+                                    selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                                } else {
+                                    if (item.type == MediaTypes.VIDEO) onOpenVideo(item.id)
+                                    else onOpenImage(item.id)
+                                }
+                            },
+                            onLongClick = {
+                                selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
                             }
                         )
                     }
@@ -468,14 +572,7 @@ fun MediaScreen(
             onDismissRequest = { showCreateAlbumDialog = false },
             containerColor = VaultColors.Surface,
             title = { Text("Novi album") },
-            text = {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Naziv albuma") },
-                    singleLine = true
-                )
-            },
+            text = { OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Naziv albuma") }, singleLine = true) },
             confirmButton = {
                 Button(
                     onClick = {
@@ -484,15 +581,112 @@ fun MediaScreen(
                             showCreateAlbumDialog = false
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = VaultColors.AccentBright,
-                        contentColor = VaultColors.BgPrimary
-                    )
+                    colors = ButtonDefaults.buttonColors(containerColor = VaultColors.AccentBright, contentColor = VaultColors.BgPrimary)
                 ) { Text("Spremi") }
             },
-            dismissButton = {
-                TextButton(onClick = { showCreateAlbumDialog = false }) { Text("Odustani") }
-            }
+            dismissButton = { TextButton(onClick = { showCreateAlbumDialog = false }) { Text("Odustani") } }
+        )
+    }
+
+    // Batch Tagging dijalog
+    if (showBatchTagDialog) {
+        var tagsInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showBatchTagDialog = false },
+            containerColor = VaultColors.Surface,
+            title = { Text("Dodaj tagove (${selectedIds.size} stavki)") },
+            text = {
+                OutlinedTextField(
+                    value = tagsInput,
+                    onValueChange = { tagsInput = it },
+                    label = { Text("Tagovi odvojeni zarezom (npr. solo, tease)") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val ids = selectedIds
+                        scope.launch {
+                            repository.batchAddTags(ids, tagsInput)
+                            selectedIds = emptySet()
+                            lastImportSummary = "Tagovi dodani na ${ids.size} stavki."
+                        }
+                        showBatchTagDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = VaultColors.AccentBright, contentColor = VaultColors.BgPrimary)
+                ) { Text("Primijeni") }
+            },
+            dismissButton = { TextButton(onClick = { showBatchTagDialog = false }) { Text("Odustani") } }
+        )
+    }
+
+    // Batch Album dijalog
+    if (showBatchAlbumDialog) {
+        AlertDialog(
+            onDismissRequest = { showBatchAlbumDialog = false },
+            containerColor = VaultColors.Surface,
+            title = { Text("Premjesti ${selectedIds.size} stavki u album") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(VaultColors.SurfaceElevated)
+                            .combinedClickable(onClick = {
+                                val ids = selectedIds
+                                scope.launch {
+                                    repository.batchAssignAlbum(ids, null)
+                                    selectedIds = emptySet()
+                                }
+                                showBatchAlbumDialog = false
+                            })
+                            .padding(12.dp)
+                    ) { Text("Bez albuma", color = VaultColors.TextSecondary) }
+                    albums.forEach { alb ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(VaultColors.SurfaceElevated)
+                                .combinedClickable(onClick = {
+                                    val ids = selectedIds
+                                    scope.launch {
+                                        repository.batchAssignAlbum(ids, alb.id)
+                                        selectedIds = emptySet()
+                                        lastImportSummary = "Premješteno u '${alb.name}' (${ids.size})."
+                                    }
+                                    showBatchAlbumDialog = false
+                                })
+                                .padding(12.dp)
+                        ) { Text(alb.name, color = VaultColors.TextPrimary) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showBatchAlbumDialog = false }) { Text("Zatvori") } }
+        )
+    }
+
+    // Batch Delete potvrda
+    if (showBatchDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            containerColor = VaultColors.Surface,
+            title = { Text("Obrisati ${selectedIds.size} odabranih datoteka?") },
+            text = { Text("Odabrane enkriptirane datoteke bit će trajno uklonjene iz trezora.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val toDelete = mediaList.filter { it.id in selectedIds }
+                    scope.launch {
+                        repository.batchDeleteMedia(toDelete)
+                        selectedIds = emptySet()
+                        lastImportSummary = "Obrisano ${toDelete.size} stavki."
+                    }
+                    showBatchDeleteConfirm = false
+                }) { Text("Obriši sve", color = VaultColors.Danger) }
+            },
+            dismissButton = { TextButton(onClick = { showBatchDeleteConfirm = false }) { Text("Odustani") } }
         )
     }
 
@@ -513,9 +707,7 @@ fun MediaScreen(
                     }
                 ) { Text("Obriši", color = VaultColors.Danger) }
             },
-            dismissButton = {
-                TextButton(onClick = { albumToDelete = null }) { Text("Odustani") }
-            }
+            dismissButton = { TextButton(onClick = { albumToDelete = null }) { Text("Odustani") } }
         )
     }
 }
@@ -525,8 +717,11 @@ fun MediaScreen(
 private fun MediaGridTile(
     item: MediaItemEntity,
     isShared: Boolean,
+    isSelected: Boolean,
+    inSelectionMode: Boolean,
     imageLoader: ImageLoader,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
     val thumbKey = remember(item.encryptedThumbName, item.encryptedFileName) {
         EncryptedMediaKey(
@@ -540,7 +735,11 @@ private fun MediaGridTile(
             .aspectRatio(1f)
             .clip(RoundedCornerShape(6.dp))
             .background(VaultColors.Surface)
-            .combinedClickable(onClick = onClick)
+            .then(
+                if (isSelected) Modifier.border(2.5.dp, VaultColors.AccentBright, RoundedCornerShape(6.dp))
+                else Modifier
+            )
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         AsyncImage(
             model = thumbKey,
@@ -549,6 +748,32 @@ private fun MediaGridTile(
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
         )
+
+        if (isSelected) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.35f))
+            )
+            Icon(
+                imageVector = Icons.Outlined.CheckCircle,
+                contentDescription = "Odabrano",
+                tint = VaultColors.AccentBright,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .size(22.dp)
+            )
+        } else if (isShared && !inSelectionMode) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(5.dp)
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(VaultColors.Success)
+            )
+        }
 
         if (item.type == MediaTypes.VIDEO) {
             Box(
@@ -560,20 +785,9 @@ private fun MediaGridTile(
                     .padding(horizontal = 5.dp, vertical = 2.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Outlined.PlayCircleOutline,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(12.dp)
-                    )
+                    Icon(Icons.Outlined.PlayCircleOutline, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
                     Spacer(Modifier.width(3.dp))
-                    Text(
-                        text = formatDurationMs(item.durationMs),
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Clip
-                    )
+                    Text(formatDurationMs(item.durationMs), color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Clip)
                 }
             }
         } else if (item.type == MediaTypes.GIF) {
@@ -598,17 +812,6 @@ private fun MediaGridTile(
                     .align(Alignment.TopEnd)
                     .padding(5.dp)
                     .size(16.dp)
-            )
-        }
-
-        if (isShared) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(5.dp)
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(VaultColors.Success)
             )
         }
     }

@@ -115,9 +115,11 @@ class MainActivity : FragmentActivity() {
                         val bioReady = settings.biometricEnabled && isBiometricHardwareAvailable()
                         val tryPin: suspend (String) -> UnlockResult = { pin ->
                             val res = app.sessionManager.unlockWithPin(pin)
-                            if (res != UnlockResult.INVALID_PIN) {
+                            if (res == UnlockResult.REAL_UNLOCKED || res == UnlockResult.DECOY_UNLOCKED) {
                                 app.intruderManager.resetFailureCounter()
                                 app.onVaultUnlocked()
+                            } else if (res == UnlockResult.WIPED_BY_AUTO_WIPE) {
+                                app.lockVaultImmediately()
                             }
                             res
                         }
@@ -311,7 +313,12 @@ private fun UnlockedVaultRoot(
                     )
                 }
                 composable("tab_sexting") {
-                    SextingScreen(repository = app.repository)
+                    SextingScreen(
+                        repository = app.repository,
+                        imageLoader = app.secureImageLoader,
+                        onOpenImage = { id -> navController.navigate("viewer/$id") },
+                        onOpenVideo = { id -> navController.navigate("video/$id") }
+                    )
                 }
                 composable("tab_partners") {
                     PartnersScreen(

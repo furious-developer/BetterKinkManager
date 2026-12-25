@@ -7,6 +7,8 @@ import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
@@ -43,8 +45,33 @@ data class WatermarkConfig(
     val style: WatermarkStyle = WatermarkStyle.DIAGONAL_GRID
 )
 
+/**
+ * Normalizirani pravokutnik obrezivanja (0f..1f).
+ */
+data class CropRect(
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 1f,
+    val bottom: Float = 1f
+) {
+    fun isFull(): Boolean = left <= 0.005f && top <= 0.005f && right >= 0.995f && bottom >= 0.995f
+}
+
+data class ToneAdjustments(
+    val brightness: Float = 0f, // -0.35f .. +0.35f
+    val contrast: Float = 1f,   // 0.6f .. 1.6f
+    val saturation: Float = 1f  // 0f .. 1.6f
+) {
+    fun isDefault(): Boolean =
+        kotlin.math.abs(brightness) < 0.01f &&
+            kotlin.math.abs(contrast - 1f) < 0.01f &&
+            kotlin.math.abs(saturation - 1f) < 0.01f
+}
+
 data class PrivacyEditSpec(
     val rotationDegrees: Int = 0,
+    val crop: CropRect = CropRect(),
+    val tone: ToneAdjustments = ToneAdjustments(),
     val strokes: List<CensorStroke> = emptyList(),
     val watermark: WatermarkConfig = WatermarkConfig()
 )
@@ -58,9 +85,7 @@ object PrivacyImageProcessor {
         BitmapFactory.decodeByteArray(sourceBytes, 0, sourceBytes.size, bounds)
         val maxSide = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
         var sample = 1
-        while (maxSide / sample > maxDimension) {
-            sample *= 2
-        }
+        while (maxSide / sample > maxDimension) sample *= 2
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -69,7 +94,8 @@ object PrivacyImageProcessor {
     }
 
     /**
-     * Primjenjuje rotaciju, cenzuru (blur / pikselizacija / crna traka) i diskretni vodeni žig.
+     * Primjenjuje rotaciju, obrezivanje (Crop), podešavanje svjetline/kontrasta/zasićenja,
+     * cenzuru prstom (blur / pikselizacija / crna traka) i vodeni žig.
      */
     fun renderProcessedBitmap(sourceBytes: ByteArray, spec: PrivacyEditSpec): Bitmap? {
         val decoded = decodeForEditor(sourceBytes, maxDimension = 2400) ?: return null
@@ -82,10 +108,43 @@ object PrivacyImageProcessor {
             decoded
         }
 
-        val result = rotated.copy(Bitmap.Config.ARGB_8888, true)
-        if (result !== rotated) rotated.recycle()
+        // Crop
+        val cropped = if (!spec.crop.isFull()) {
+            val x = (spec.crop.left.coerceIn(0f, 0.9f) * rotated.width).toInt()
+            val y = (spec.crop.top.coerceIn(0f, 0.9f) * rotated.height).toInt()
+            val rightPx = (spec.crop.right.coerceIn(spec.crop.left + 0.08f, 1f) * rotated.width).toInt()
+            val bottomPx = (spec.crop.bottom.coerceIn(spec.crop.top + 0.08f, 1f) * rotated.height).toInt()
+            val cw = (rightPx - x).coerceAtLeast(16).coerceAtMost(rotated.width - x)
+            val ch = (bottomPx - y).coerceAtLeast(16).coerceAtMost(rotated.height - y)
+            val c = Bitmap.createBitmap(rotated, x, y, cw, ch)
+            if (c !== rotated) rotated.recycle()
+            c
+        } else {
+            rotated
+        }
 
+        // Svjetlina, kontrast i zasićenje
+        val result = Bitmap.createBitmap(cropped.width, cropped.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(result)
+        val basePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        if (!spec.tone.isDefault()) {
+            val satMatrix = ColorMatrix().apply { setSaturation(spec.tone.saturation) }
+            val c = spec.tone.contrast
+            val t = (-0.5f * c + 0.5f + spec.tone.brightness) * 255f
+            val contrastBright = ColorMatrix(
+                floatArrayOf(
+                    c, 0f, 0f, 0f, t,
+                    0f, c, 0f, 0f, t,
+                    0f, 0f, c, 0f, t,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            satMatrix.postConcat(contrastBright)
+            basePaint.colorFilter = ColorMatrixColorFilter(satMatrix)
+        }
+        canvas.drawBitmap(cropped, 0f, 0f, basePaint)
+        cropped.recycle()
+
         val w = result.width.toFloat()
         val h = result.height.toFloat()
         val baseDim = min(w, h)
@@ -140,7 +199,6 @@ object PrivacyImageProcessor {
             pixelatedCopy?.recycle()
         }
 
-        // Vodeni žig (Watermark)
         val wmText = spec.watermark.text.trim()
         if (wmText.isNotEmpty()) {
             drawWatermark(canvas, w, h, spec.watermark.copy(text = wmText))
@@ -149,9 +207,6 @@ object PrivacyImageProcessor {
         return result
     }
 
-    /**
-     * Re-enkodiranje u svježi JPEG fizički uklanja 100% EXIF, GPS, kamera i MakerNote metapodataka.
-     */
     fun encodeCleanJpeg(bitmap: Bitmap, quality: Int = 92): ByteArray {
         val out = ByteArrayOutputStream()
         bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
@@ -167,9 +222,6 @@ object PrivacyImageProcessor {
         }
     }
 
-    /**
-     * Sprema privremenu bez-EXIF sliku s neutralnim nasumičnim imenom i otvara sistemski Share Sheet.
-     */
     fun createSafeShareChooserIntent(
         context: Context,
         cleanJpegBytes: ByteArray,
@@ -244,7 +296,6 @@ object PrivacyImageProcessor {
     }
 
     private fun createSoftBlurredCopy(src: Bitmap): Bitmap {
-        // Višeprolazno downscale-boxblur-upscale zamućenje (pouzdano na svim Android API 26–35)
         val smallW = (src.width / 16).coerceAtLeast(16)
         val smallH = (src.height / 16).coerceAtLeast(16)
         val tiny = Bitmap.createScaledBitmap(src, smallW, smallH, true)
@@ -263,7 +314,6 @@ object PrivacyImageProcessor {
         val output = IntArray(w * h)
         src.getPixels(input, 0, w, 0, 0, w, h)
 
-        // Horizontalni prolaz
         for (y in 0 until h) {
             val row = y * w
             for (x in 0 until w) {
@@ -279,7 +329,6 @@ object PrivacyImageProcessor {
                 temp[row + x] = (0xFF shl 24) or ((r / cnt) shl 16) or ((g / cnt) shl 8) or (b / cnt)
             }
         }
-        // Vertikalni prolaz
         for (x in 0 until w) {
             for (y in 0 until h) {
                 var r = 0; var g = 0; var b = 0; var cnt = 0

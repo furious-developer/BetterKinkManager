@@ -16,7 +16,7 @@ class BackupCryptoTest {
 
         val entries = listOf(
             BackupCryptoCodec.ArchiveEntry("manifest.json", manifest.size.toLong()) { ByteArrayInputStream(manifest) },
-            BackupCryptoCodec.ArchiveEntry("file/m_1.enc", mediaData.size.toLong()) { ByteArrayInputStream(mediaData) }
+            BackupCryptoCodec.ArchiveEntry("file/edited_images/m_1.enc", mediaData.size.toLong()) { ByteArrayInputStream(mediaData) }
         )
 
         val out = ByteArrayOutputStream()
@@ -39,7 +39,7 @@ class BackupCryptoTest {
 
         assertEquals(2, restored.size)
         assertArrayEquals(manifest, restored["manifest.json"])
-        assertArrayEquals(mediaData, restored["file/m_1.enc"])
+        assertArrayEquals(mediaData, restored["file/edited_images/m_1.enc"])
 
         // Čitanje s pogrešnom lozinkom mora pasti
         var rejected = false

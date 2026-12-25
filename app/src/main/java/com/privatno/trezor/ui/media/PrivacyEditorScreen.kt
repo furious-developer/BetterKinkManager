@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -42,6 +41,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -70,8 +70,10 @@ import com.privatno.trezor.data.MediaTypes
 import com.privatno.trezor.data.VaultRepository
 import com.privatno.trezor.media.CensorMode
 import com.privatno.trezor.media.CensorStroke
+import com.privatno.trezor.media.CropRect
 import com.privatno.trezor.media.PrivacyEditSpec
 import com.privatno.trezor.media.PrivacyImageProcessor
+import com.privatno.trezor.media.ToneAdjustments
 import com.privatno.trezor.media.WatermarkConfig
 import com.privatno.trezor.media.WatermarkStyle
 import com.privatno.trezor.ui.theme.VaultColors
@@ -79,11 +81,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private enum class EditorPanel(val label: String) {
+    CENSOR("Cenzura"),
+    CROP("Obreži"),
+    TONE("Boje"),
+    WATERMARK("Žig")
+}
+
 /**
- * Brzi Privacy Editor za nude sharing:
- * - Crtanje cenzure prstom (Zamućenje / Pikselizacija / Crna traka) + Undo + Rotacija
- * - Diskretni vodeni žig (npr. ime primatelja iz popisa Partnera)
- * - Safe Share (skida 100% EXIF/GPS i automatski bilježi partneru) ili Spremi kopiju u trezor
+ * Privacy Editor v2:
+ * - Cenzura prstom (Zamućenje / Pikselizacija / Crna traka)
+ * - Obrezivanje (Crop + brzi preset 'Bez glave / gornji crop')
+ * - Svjetlina, kontrast i zasićenje
+ * - Vodeni žig (uz brzi odabir partnera) + Safe Share bez EXIF-a
  */
 @Composable
 fun PrivacyEditorScreen(
@@ -100,9 +110,12 @@ fun PrivacyEditorScreen(
     var sourceBytes by remember { mutableStateOf<ByteArray?>(null) }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
+    var activePanel by remember { mutableStateOf(EditorPanel.CENSOR) }
     var censorMode by remember { mutableStateOf(CensorMode.BLUR) }
     var brushRadiusFraction by remember { mutableFloatStateOf(0.055f) }
     var rotationDegrees by remember { mutableIntStateOf(0) }
+    var cropRect by remember { mutableStateOf(CropRect()) }
+    var tone by remember { mutableStateOf(ToneAdjustments()) }
     val strokes = remember { mutableStateListOf<CensorStroke>() }
     var activePoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
 
@@ -116,14 +129,15 @@ fun PrivacyEditorScreen(
 
     LaunchedEffect(item?.encryptedFileName) {
         val fname = item?.encryptedFileName ?: return@LaunchedEffect
-        val raw = withContext(Dispatchers.IO) { repository.decryptFileToBytes(fname) }
-        sourceBytes = raw
+        sourceBytes = withContext(Dispatchers.IO) { repository.decryptFileToBytes(fname) }
     }
 
-    LaunchedEffect(sourceBytes, rotationDegrees, strokes.size, watermarkText, watermarkOpacity, watermarkStyle) {
+    LaunchedEffect(sourceBytes, rotationDegrees, cropRect, tone, strokes.size, watermarkText, watermarkOpacity, watermarkStyle) {
         val raw = sourceBytes ?: return@LaunchedEffect
         val spec = PrivacyEditSpec(
             rotationDegrees = rotationDegrees,
+            crop = cropRect,
+            tone = tone,
             strokes = strokes.toList(),
             watermark = WatermarkConfig(watermarkText, watermarkOpacity, watermarkStyle)
         )
@@ -142,7 +156,6 @@ fun PrivacyEditorScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Gornja traka
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -152,29 +165,19 @@ fun PrivacyEditorScreen(
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Natrag", tint = VaultColors.TextPrimary)
             }
-            Text(
-                text = "Privacy Editor",
-                style = MaterialTheme.typography.titleLarge,
-                color = VaultColors.TextPrimary,
-                modifier = Modifier.weight(1f)
-            )
+            Text("Privacy Editor v2", style = MaterialTheme.typography.titleLarge, color = VaultColors.TextPrimary, modifier = Modifier.weight(1f))
             IconButton(
                 onClick = { if (strokes.isNotEmpty()) strokes.removeAt(strokes.lastIndex) },
                 enabled = strokes.isNotEmpty()
             ) {
                 Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = "Poništi", tint = VaultColors.AccentBright)
             }
-            IconButton(
-                onClick = {
-                    rotationDegrees = (rotationDegrees + 90) % 360
-                    strokes.clear()
-                }
-            ) {
+            IconButton(onClick = { rotationDegrees = (rotationDegrees + 90) % 360; strokes.clear() }) {
                 Icon(Icons.AutoMirrored.Outlined.RotateRight, contentDescription = "Rotiraj 90°", tint = VaultColors.AccentBright)
             }
         }
 
-        // Interaktivni Canvas pregled
+        // Interaktivni Canvas
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -194,15 +197,17 @@ fun PrivacyEditorScreen(
                         .pointerInput(censorMode, brushRadiusFraction) {
                             detectDragGestures(
                                 onDragStart = { start ->
-                                    val nx = (start.x / size.width).coerceIn(0f, 1f)
-                                    val ny = (start.y / size.height).coerceIn(0f, 1f)
-                                    activePoints = listOf(nx to ny)
+                                    activePoints = listOf(
+                                        (start.x / size.width).coerceIn(0f, 1f) to
+                                            (start.y / size.height).coerceIn(0f, 1f)
+                                    )
                                 },
                                 onDrag = { change, _ ->
                                     change.consume()
-                                    val nx = (change.position.x / size.width).coerceIn(0f, 1f)
-                                    val ny = (change.position.y / size.height).coerceIn(0f, 1f)
-                                    activePoints = activePoints + (nx to ny)
+                                    activePoints = activePoints + (
+                                        (change.position.x / size.width).coerceIn(0f, 1f) to
+                                            (change.position.y / size.height).coerceIn(0f, 1f)
+                                        )
                                 },
                                 onDragEnd = {
                                     if (activePoints.isNotEmpty()) {
@@ -220,8 +225,6 @@ fun PrivacyEditorScreen(
                         contentScale = ContentScale.FillBounds,
                         modifier = Modifier.fillMaxSize()
                     )
-
-                    // Live potez dok prst klizi po ekranu
                     if (activePoints.isNotEmpty()) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val strokePx = (brushRadiusFraction * minOf(size.width, size.height) * 2f)
@@ -232,25 +235,15 @@ fun PrivacyEditorScreen(
                             }
                             if (activePoints.size == 1) {
                                 val (nx, ny) = activePoints[0]
-                                drawCircle(
-                                    color = overlayColor,
-                                    radius = strokePx / 2f,
-                                    center = Offset(nx * size.width, ny * size.height)
-                                )
+                                drawCircle(overlayColor, strokePx / 2f, Offset(nx * size.width, ny * size.height))
                             } else {
                                 val p = Path().apply {
-                                    val (sx, sy) = activePoints[0]
-                                    moveTo(sx * size.width, sy * size.height)
+                                    moveTo(activePoints[0].first * size.width, activePoints[0].second * size.height)
                                     for (i in 1 until activePoints.size) {
-                                        val (px, py) = activePoints[i]
-                                        lineTo(px * size.width, py * size.height)
+                                        lineTo(activePoints[i].first * size.width, activePoints[i].second * size.height)
                                     }
                                 }
-                                drawPath(
-                                    path = p,
-                                    color = overlayColor,
-                                    style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                                )
+                                drawPath(p, overlayColor, style = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
                             }
                         }
                     }
@@ -258,93 +251,155 @@ fun PrivacyEditorScreen(
             }
         }
 
-        // Alati cenzure i vodenog žiga
+        // Kontrolna ploča
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(VaultColors.Surface)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                CensorMode.entries.forEach { mode ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                EditorPanel.entries.forEach { panel ->
                     FilterChip(
-                        selected = censorMode == mode,
-                        onClick = { censorMode = mode },
-                        label = { Text(mode.labelHr) }
+                        selected = activePanel == panel,
+                        onClick = { activePanel = panel },
+                        label = { Text(panel.label) }
                     )
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Debljina kista", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)
-                Slider(
-                    value = brushRadiusFraction,
-                    onValueChange = { brushRadiusFraction = it },
-                    valueRange = 0.025f..0.12f,
-                    modifier = Modifier.weight(1f).padding(start = 10.dp)
-                )
-            }
-
-            OutlinedTextField(
-                value = watermarkText,
-                onValueChange = { watermarkText = it },
-                label = { Text("Vodeni žig (npr. ime primatelja — opcionalno)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            if (partners.isNotEmpty()) {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    contentPadding = PaddingValues(vertical = 2.dp)
-                ) {
-                    items(partners, key = { it.id }) { p ->
-                        FilterChip(
-                            selected = selectedPartnerId == p.id,
-                            onClick = {
-                                if (selectedPartnerId == p.id) {
-                                    selectedPartnerId = null
-                                } else {
-                                    selectedPartnerId = p.id
-                                    watermarkText = "Za: ${p.name}"
-                                }
-                            },
-                            label = { Text(p.name) }
+            when (activePanel) {
+                EditorPanel.CENSOR -> {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CensorMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = censorMode == mode,
+                                onClick = { censorMode = mode },
+                                label = { Text(mode.labelHr) }
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Debljina", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)
+                        Slider(
+                            value = brushRadiusFraction,
+                            onValueChange = { brushRadiusFraction = it },
+                            valueRange = 0.025f..0.12f,
+                            modifier = Modifier.weight(1f).padding(start = 10.dp)
                         )
                     }
                 }
-            }
 
-            if (watermarkText.isNotBlank()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    WatermarkStyle.entries.forEach { st ->
+                EditorPanel.CROP -> {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
-                            selected = watermarkStyle == st,
-                            onClick = { watermarkStyle = st },
-                            label = { Text(st.labelHr) }
+                            selected = cropRect.isFull(),
+                            onClick = { cropRect = CropRect(); strokes.clear() },
+                            label = { Text("Original") }
+                        )
+                        FilterChip(
+                            selected = cropRect.top >= 0.24f && cropRect.left == 0f,
+                            onClick = { cropRect = CropRect(0f, 0.25f, 1f, 1f); strokes.clear() },
+                            label = { Text("Izreži vrh (bez lica)") }
+                        )
+                        FilterChip(
+                            selected = cropRect.left == 0.1f && cropRect.right == 0.9f,
+                            onClick = { cropRect = CropRect(0.1f, 0.1f, 0.9f, 0.9f); strokes.clear() },
+                            label = { Text("Zoom 80%") }
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Vrh ${(cropRect.top * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)
+                        Slider(
+                            value = cropRect.top,
+                            onValueChange = { cropRect = cropRect.copy(top = it.coerceAtMost(cropRect.bottom - 0.15f)) },
+                            valueRange = 0f..0.6f,
+                            modifier = Modifier.weight(1f).padding(start = 8.dp)
+                        )
+                        Text("Dno ${((1f - cropRect.bottom) * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)
+                        Slider(
+                            value = 1f - cropRect.bottom,
+                            onValueChange = { cropRect = cropRect.copy(bottom = (1f - it).coerceAtLeast(cropRect.top + 0.15f)) },
+                            valueRange = 0f..0.6f,
+                            modifier = Modifier.weight(1f).padding(start = 8.dp)
                         )
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Prozirnost (${(watermarkOpacity * 100).toInt()}%)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = VaultColors.TextSecondary
+
+                EditorPanel.TONE -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Svjetlina", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)
+                        Slider(
+                            value = tone.brightness,
+                            onValueChange = { tone = tone.copy(brightness = it) },
+                            valueRange = -0.35f..0.35f,
+                            modifier = Modifier.weight(1f).padding(start = 8.dp)
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Kontrast", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)
+                        Slider(
+                            value = tone.contrast,
+                            onValueChange = { tone = tone.copy(contrast = it) },
+                            valueRange = 0.6f..1.6f,
+                            modifier = Modifier.weight(1f).padding(start = 8.dp)
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Boje", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)
+                        Slider(
+                            value = tone.saturation,
+                            onValueChange = { tone = tone.copy(saturation = it) },
+                            valueRange = 0f..1.6f,
+                            modifier = Modifier.weight(1f).padding(start = 8.dp)
+                        )
+                        TextButton(onClick = { tone = ToneAdjustments() }) { Text("Reset") }
+                    }
+                }
+
+                EditorPanel.WATERMARK -> {
+                    OutlinedTextField(
+                        value = watermarkText,
+                        onValueChange = { watermarkText = it },
+                        label = { Text("Vodeni žig (npr. ime primatelja)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    Slider(
-                        value = watermarkOpacity,
-                        onValueChange = { watermarkOpacity = it },
-                        valueRange = 0.10f..0.75f,
-                        modifier = Modifier.weight(1f).padding(start = 10.dp)
-                    )
+                    if (partners.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(vertical = 2.dp)) {
+                            items(partners, key = { it.id }) { p ->
+                                FilterChip(
+                                    selected = selectedPartnerId == p.id,
+                                    onClick = {
+                                        if (selectedPartnerId == p.id) selectedPartnerId = null
+                                        else {
+                                            selectedPartnerId = p.id
+                                            watermarkText = "Za: ${p.name}"
+                                        }
+                                    },
+                                    label = { Text(p.name) }
+                                )
+                            }
+                        }
+                    }
+                    if (watermarkText.isNotBlank()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            WatermarkStyle.entries.forEach { st ->
+                                FilterChip(selected = watermarkStyle == st, onClick = { watermarkStyle = st }, label = { Text(st.labelHr) })
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Prozirnost ${(watermarkOpacity * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)
+                            Slider(
+                                value = watermarkOpacity,
+                                onValueChange = { watermarkOpacity = it },
+                                valueRange = 0.10f..0.75f,
+                                modifier = Modifier.weight(1f).padding(start = 10.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -352,10 +407,7 @@ fun PrivacyEditorScreen(
                 Text(statusMsg!!, color = VaultColors.Success, style = MaterialTheme.typography.bodyMedium)
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
                     onClick = {
                         val raw = sourceBytes ?: return@OutlinedButton
@@ -363,24 +415,23 @@ fun PrivacyEditorScreen(
                         busy = true
                         scope.launch {
                             val ok = withContext(Dispatchers.IO) {
-                                val spec = PrivacyEditSpec(
-                                    rotationDegrees = rotationDegrees,
-                                    strokes = strokes.toList(),
-                                    watermark = WatermarkConfig(watermarkText, watermarkOpacity, watermarkStyle)
-                                )
+                                val spec = PrivacyEditSpec(rotationDegrees, cropRect, tone, strokes.toList(), WatermarkConfig(watermarkText, watermarkOpacity, watermarkStyle))
                                 val finalBmp = PrivacyImageProcessor.renderProcessedBitmap(raw, spec) ?: return@withContext false
                                 val cleanJpeg = PrivacyImageProcessor.encodeCleanJpeg(finalBmp, 92)
                                 finalBmp.recycle()
+                                val editedImagesAlbumId = repository.getOrCreateAlbumId("Uređene slike")
                                 repository.importBytes(
                                     bytes = cleanJpeg,
                                     title = "${baseTitle}_uredeno",
                                     mimeType = "image/jpeg",
-                                    type = MediaTypes.IMAGE
+                                    type = MediaTypes.IMAGE,
+                                    albumId = editedImagesAlbumId,
+                                    subFolder = "edited_images"
                                 )
                                 true
                             }
                             busy = false
-                            statusMsg = if (ok) "Uređena kopija spremljena u trezor." else "Greška pri spremanju."
+                            statusMsg = if (ok) "Spremljeno u mapu 'Uređene slike'." else "Greška pri spremanju."
                         }
                     },
                     enabled = !busy && sourceBytes != null,
@@ -399,41 +450,22 @@ fun PrivacyEditorScreen(
                         busy = true
                         scope.launch {
                             val chooser = withContext(Dispatchers.IO) {
-                                val spec = PrivacyEditSpec(
-                                    rotationDegrees = rotationDegrees,
-                                    strokes = strokes.toList(),
-                                    watermark = WatermarkConfig(watermarkText, watermarkOpacity, watermarkStyle)
-                                )
+                                val spec = PrivacyEditSpec(rotationDegrees, cropRect, tone, strokes.toList(), WatermarkConfig(watermarkText, watermarkOpacity, watermarkStyle))
                                 val finalBmp = PrivacyImageProcessor.renderProcessedBitmap(raw, spec) ?: return@withContext null
                                 val cleanJpeg = PrivacyImageProcessor.encodeCleanJpeg(finalBmp, 92)
                                 finalBmp.recycle()
 
                                 selectedPartnerId?.let { pid ->
-                                    repository.logSharedMedia(
-                                        partnerId = pid,
-                                        mediaItemId = currentItem.id,
-                                        watermarkText = watermarkText.trim(),
-                                        note = "Safe Share iz Privacy Editora"
-                                    )
+                                    repository.logSharedMedia(pid, currentItem.id, watermarkText.trim(), "Safe Share iz Privacy Editora")
                                 }
-
-                                PrivacyImageProcessor.createSafeShareChooserIntent(
-                                    context,
-                                    cleanJpeg,
-                                    repository.sessionManager
-                                )
+                                PrivacyImageProcessor.createSafeShareChooserIntent(context, cleanJpeg, repository.sessionManager)
                             }
                             busy = false
-                            if (chooser != null) {
-                                context.startActivity(chooser)
-                            }
+                            if (chooser != null) context.startActivity(chooser)
                         }
                     },
                     enabled = !busy && sourceBytes != null,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = VaultColors.AccentBright,
-                        contentColor = VaultColors.BgPrimary
-                    ),
+                    colors = ButtonDefaults.buttonColors(containerColor = VaultColors.AccentBright, contentColor = VaultColors.BgPrimary),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
