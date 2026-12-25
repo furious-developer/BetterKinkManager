@@ -1,0 +1,209 @@
+package com.privatno.trezor.data
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface MediaDao {
+    @Query("SELECT * FROM media_items ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<MediaItemEntity>>
+
+    @Query("SELECT * FROM media_items WHERE type != 'AUDIO' ORDER BY createdAt DESC")
+    fun observeVisualMedia(): Flow<List<MediaItemEntity>>
+
+    @Query("SELECT * FROM media_items WHERE type = 'AUDIO' ORDER BY createdAt DESC")
+    fun observeAudio(): Flow<List<MediaItemEntity>>
+
+    @Query("SELECT * FROM media_items WHERE id = :id LIMIT 1")
+    fun observeById(id: String): Flow<MediaItemEntity?>
+
+    @Query("SELECT * FROM media_items WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): MediaItemEntity?
+
+    @Query("SELECT * FROM media_items ORDER BY createdAt DESC")
+    suspend fun getAllSnapshot(): List<MediaItemEntity>
+
+    @Query("SELECT * FROM media_items WHERE contentHash = :hash AND contentHash != '' LIMIT 1")
+    suspend fun findByHash(hash: String): MediaItemEntity?
+
+    @Query("SELECT * FROM media_items WHERE type = 'VIDEO' ORDER BY RANDOM() LIMIT 1")
+    suspend fun getRandomVideo(): MediaItemEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(item: MediaItemEntity)
+
+    @Update
+    suspend fun update(item: MediaItemEntity)
+
+    @Query("UPDATE media_items SET isFavorite = :favorite WHERE id = :id")
+    suspend fun updateFavorite(id: String, favorite: Boolean)
+
+    @Query("UPDATE media_items SET albumId = :albumId WHERE id = :id")
+    suspend fun updateAlbum(id: String, albumId: String?)
+
+    @Query("UPDATE media_items SET title = :title, tagsCsv = :tagsCsv, notes = :notes WHERE id = :id")
+    suspend fun updateMetadata(id: String, title: String, tagsCsv: String, notes: String)
+
+    @Query("UPDATE media_items SET lastPositionMs = :positionMs WHERE id = :id")
+    suspend fun updatePlaybackPosition(id: String, positionMs: Long)
+
+    @Query("UPDATE media_items SET playCount = playCount + 1 WHERE id = :id")
+    suspend fun incrementPlayCount(id: String)
+
+    @Query("UPDATE media_items SET encryptedThumbName = :thumbName WHERE id = :id")
+    suspend fun updateThumbnail(id: String, thumbName: String?)
+
+    @Query("DELETE FROM media_items WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM media_items")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface VideoBookmarkDao {
+    @Query("SELECT * FROM video_bookmarks WHERE mediaItemId = :mediaItemId ORDER BY positionMs ASC")
+    fun observeForMedia(mediaItemId: String): Flow<List<VideoBookmarkEntity>>
+
+    @Query("SELECT * FROM video_bookmarks ORDER BY positionMs ASC")
+    suspend fun getAllSnapshot(): List<VideoBookmarkEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(bookmark: VideoBookmarkEntity)
+
+    @Query("DELETE FROM video_bookmarks WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM video_bookmarks")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface AlbumDao {
+    @Query("SELECT * FROM albums ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<AlbumEntity>>
+
+    @Query("SELECT * FROM albums ORDER BY createdAt DESC")
+    suspend fun getAllSnapshot(): List<AlbumEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(album: AlbumEntity)
+
+    @Query("DELETE FROM albums WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM albums")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface SextingNoteDao {
+    @Query("SELECT * FROM sexting_notes ORDER BY isFavorite DESC, updatedAt DESC")
+    fun observeAll(): Flow<List<SextingNoteEntity>>
+
+    @Query("SELECT * FROM sexting_notes ORDER BY updatedAt DESC")
+    suspend fun getAllSnapshot(): List<SextingNoteEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(note: SextingNoteEntity)
+
+    @Query("UPDATE sexting_notes SET isFavorite = :fav WHERE id = :id")
+    suspend fun updateFavorite(id: String, fav: Boolean)
+
+    @Query("DELETE FROM sexting_notes WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM sexting_notes")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface PartnerDao {
+    @Query("SELECT * FROM partners ORDER BY name COLLATE NOCASE ASC")
+    fun observeAll(): Flow<List<PartnerEntity>>
+
+    @Query("SELECT * FROM partners WHERE id = :id LIMIT 1")
+    fun observeById(id: String): Flow<PartnerEntity?>
+
+    @Query("SELECT * FROM partners ORDER BY createdAt DESC")
+    suspend fun getAllSnapshot(): List<PartnerEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(partner: PartnerEntity)
+
+    @Query("DELETE FROM partners WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM partners")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface ShareLogDao {
+    @Query("SELECT * FROM share_logs WHERE partnerId = :partnerId ORDER BY sharedAt DESC")
+    fun observeForPartner(partnerId: String): Flow<List<ShareLogEntity>>
+
+    @Query("SELECT * FROM share_logs WHERE mediaItemId = :mediaItemId ORDER BY sharedAt DESC")
+    fun observeForMedia(mediaItemId: String): Flow<List<ShareLogEntity>>
+
+    @Query("SELECT DISTINCT mediaItemId FROM share_logs")
+    fun observeAllSharedMediaIds(): Flow<List<String>>
+
+    @Query("SELECT * FROM share_logs ORDER BY sharedAt DESC")
+    suspend fun getAllSnapshot(): List<ShareLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(log: ShareLogEntity)
+
+    @Query("DELETE FROM share_logs WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM share_logs")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface BookmarkDao {
+    @Query("SELECT * FROM bookmarks ORDER BY isFavorite DESC, createdAt DESC")
+    fun observeAll(): Flow<List<BookmarkEntity>>
+
+    @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC")
+    suspend fun getAllSnapshot(): List<BookmarkEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(bookmark: BookmarkEntity)
+
+    @Query("UPDATE bookmarks SET isFavorite = :fav WHERE id = :id")
+    suspend fun updateFavorite(id: String, fav: Boolean)
+
+    @Query("DELETE FROM bookmarks WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM bookmarks")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface IntruderLogDao {
+    @Query("SELECT * FROM intruder_logs ORDER BY timestamp DESC")
+    fun observeAll(): Flow<List<IntruderLogEntity>>
+
+    @Query("SELECT COUNT(*) FROM intruder_logs WHERE acknowledged = 0")
+    fun observeUnacknowledgedCount(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(log: IntruderLogEntity)
+
+    @Query("UPDATE intruder_logs SET acknowledged = 1")
+    suspend fun markAllAcknowledged()
+
+    @Query("DELETE FROM intruder_logs WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM intruder_logs")
+    suspend fun deleteAll()
+}

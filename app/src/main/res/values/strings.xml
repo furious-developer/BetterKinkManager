@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="alias_calculator">Kalkulator</string>
+    <string name="alias_notes">Bilješke</string>
+    <string name="alias_vault">Trezor</string>
+    <string name="share_target_label">Spremi privatno</string>
+</resources>

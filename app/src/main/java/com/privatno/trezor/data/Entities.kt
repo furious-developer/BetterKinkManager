@@ -1,0 +1,154 @@
+package com.privatno.trezor.data
+
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+object MediaTypes {
+    const val IMAGE = "IMAGE"
+    const val GIF = "GIF"
+    const val VIDEO = "VIDEO"
+    const val AUDIO = "AUDIO"
+}
+
+object SextingCategories {
+    const val TEMPLATE = "TEMPLATE"
+    const val FANTASY = "FANTASY"
+    const val NOTE = "NOTE"
+}
+
+@Entity(tableName = "albums")
+data class AlbumEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val createdAt: Long
+)
+
+@Entity(
+    tableName = "media_items",
+    indices = [
+        Index(value = ["contentHash"]),
+        Index(value = ["type"]),
+        Index(value = ["albumId"])
+    ]
+)
+data class MediaItemEntity(
+    @PrimaryKey val id: String,
+    val type: String,
+    val title: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val durationMs: Long = 0L,
+    val width: Int = 0,
+    val height: Int = 0,
+    val contentHash: String = "",
+    val lastPositionMs: Long = 0L,
+    val playCount: Int = 0,
+    val albumId: String? = null,
+    val isFavorite: Boolean = false,
+    val tagsCsv: String = "",
+    val encryptedFileName: String,
+    val encryptedThumbName: String? = null,
+    val createdAt: Long,
+    val notes: String = ""
+) {
+    fun tagList(): List<String> = tagsCsv
+        .split(",")
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+}
+
+@Entity(
+    tableName = "video_bookmarks",
+    foreignKeys = [
+        ForeignKey(
+            entity = MediaItemEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["mediaItemId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["mediaItemId"])]
+)
+data class VideoBookmarkEntity(
+    @PrimaryKey val id: String,
+    val mediaItemId: String,
+    val positionMs: Long,
+    val label: String,
+    val createdAt: Long
+)
+
+@Entity(tableName = "sexting_notes")
+data class SextingNoteEntity(
+    @PrimaryKey val id: String,
+    val category: String,
+    val title: String,
+    val content: String,
+    val tagsCsv: String = "",
+    val isFavorite: Boolean = false,
+    val createdAt: Long,
+    val updatedAt: Long
+)
+
+@Entity(tableName = "partners")
+data class PartnerEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val platform: String = "",
+    val preferences: String = "",
+    val boundaries: String = "",
+    val notes: String = "",
+    val createdAt: Long
+)
+
+@Entity(
+    tableName = "share_logs",
+    foreignKeys = [
+        ForeignKey(
+            entity = PartnerEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["partnerId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = MediaItemEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["mediaItemId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["partnerId"]),
+        Index(value = ["mediaItemId"])
+    ]
+)
+data class ShareLogEntity(
+    @PrimaryKey val id: String,
+    val partnerId: String,
+    val mediaItemId: String,
+    val watermarkText: String = "",
+    val note: String = "",
+    val sharedAt: Long
+)
+
+@Entity(tableName = "bookmarks")
+data class BookmarkEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val url: String,
+    val category: String = "Općenito",
+    val tagsCsv: String = "",
+    val notes: String = "",
+    val isFavorite: Boolean = false,
+    val createdAt: Long
+)
+
+@Entity(tableName = "intruder_logs")
+data class IntruderLogEntity(
+    @PrimaryKey val id: String,
+    val attemptedPin: String,
+    val timestamp: Long,
+    val encryptedPhotoFileName: String? = null,
+    val acknowledged: Boolean = false
+)

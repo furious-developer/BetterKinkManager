@@ -1,0 +1,477 @@
+package com.privatno.trezor.security
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
+import java.io.File
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+enum class VaultMode {
+    REAL,
+    DECOY
+}
+
+enum class LauncherIdentity(val aliasSuffix: String, val labelHr: String) {
+    CALCULATOR(".LauncherCalculator", "Kalkulator"),
+    NOTES(".LauncherNotes", "Bilješke"),
+    VAULT(".LauncherVault", "Trezor")
+}
+
+sealed interface VaultSessionState {
+    data object NeedsSetup : VaultSessionState
+    data object Locked : VaultSessionState
+    data class Unlocked(val mode: VaultMode) : VaultSessionState
+}
+
+enum class UnlockResult {
+    REAL_UNLOCKED,
+    DECOY_UNLOCKED,
+    INVALID_PIN
+}
+
+data class VaultSettingsData(
+    val stealthCalculatorEnabled: Boolean = true,
+    val flagSecureEnabled: Boolean = true,
+    val panicLockEnabled: Boolean = true,
+    val biometricEnabled: Boolean = false,
+    val intruderPhotoEnabled: Boolean = false,
+    val hasDecoyPin: Boolean = false,
+    val autoLockSeconds: Int = 30, // 0 = odmah, 30, 120
+    val launcherIdentity: LauncherIdentity = LauncherIdentity.CALCULATOR
+)
+
+/**
+ * Upravlja životnim ciklusom ključeva u RAM-u, Real/Decoy trezorima i postavkama sigurnosti.
+ * Master DEK nikad nije spremljen u plaintextu na disku.
+ */
+class SessionKeyManager(private val context: Context) {
+
+    private val metaFile = File(context.filesDir, "vault_meta.json")
+    private val keystoreAlias = "com.privatno.trezor.bio.kek.v1"
+
+    private val _sessionState = MutableStateFlow<VaultSessionState>(
+        if (metaFile.exists()) VaultSessionState.Locked else VaultSessionState.NeedsSetup
+    )
+    val sessionState: StateFlow<VaultSessionState> = _sessionState.asStateFlow()
+
+    private val _settings = MutableStateFlow(loadSettingsInternal())
+    val settings: StateFlow<VaultSettingsData> = _settings.asStateFlow()
+
+    @Volatile
+    private var activeDek: ByteArray? = null
+
+    @Volatile
+    private var activeDbKey: ByteArray? = null
+
+    @Volatile
+    private var activeFilesKey: ByteArray? = null
+
+    @Volatile
+    private var activeRsaPrivateKey: ByteArray? = null
+
+    @Volatile
+    private var activeMode: VaultMode? = null
+
+    @Volatile
+    private var shareGraceUntilMs: Long = 0L
+
+    fun isInitialized(): Boolean = metaFile.exists()
+
+    fun currentMode(): VaultMode? = activeMode
+
+    fun requireDbKey(): ByteArray = activeDbKey?.copyOf()
+        ?: error("Trezor je zaključan")
+
+    fun requireFilesKey(): ByteArray = activeFilesKey?.copyOf()
+        ?: error("Trezor je zaključan")
+
+    fun requireRsaPrivateKey(): ByteArray? = activeRsaPrivateKey?.copyOf()
+
+    fun getIntruderPublicKey(): ByteArray? {
+        if (!metaFile.exists()) return null
+        return runCatching {
+            val json = JSONObject(metaFile.readText())
+            if (json.has("rsaPublicKey")) b64Decode(json.getString("rsaPublicKey")) else null
+        }.getOrNull()
+    }
+
+    fun getMediaDir(): File {
+        val dirName = when (activeMode) {
+            VaultMode.REAL -> "files_real"
+            VaultMode.DECOY -> "files_decoy"
+            null -> error("Trezor je zaključan")
+        }
+        return File(context.filesDir, dirName).apply {
+            mkdirs()
+            val nomedia = File(this, ".nomedia")
+            if (!nomedia.exists()) nomedia.createNewFile()
+        }
+    }
+
+    fun getDatabaseName(): String = when (activeMode) {
+        VaultMode.REAL -> "real_vault.db"
+        VaultMode.DECOY -> "decoy_vault.db"
+        null -> error("Trezor je zaključan")
+    }
+
+    fun markShareGraceWindow(durationMs: Long = 120_000L) {
+        shareGraceUntilMs = System.currentTimeMillis() + durationMs
+    }
+
+    fun isWithinShareGraceWindow(): Boolean = System.currentTimeMillis() < shareGraceUntilMs
+
+    /**
+     * Inicijalno postavljanje trezora (generira DEK_REAL + RSA-2048 par za Intruder Dropbox).
+     */
+    @Synchronized
+    fun setupInitialVault(
+        pin: String,
+        stealthCalculator: Boolean = true
+    ) {
+        require(pin.length in 4..12 && pin.all { it.isDigit() }) { "PIN mora imati 4 do 12 znamenki" }
+
+        val dek = VaultCrypto.generateRandomBytes(VaultCrypto.KEY_SIZE_BYTES)
+        val salt = VaultCrypto.generateRandomBytes(VaultCrypto.SALT_SIZE_BYTES)
+        val kek = VaultCrypto.deriveKekFromPin(pin.toCharArray(), salt)
+
+        val rsaPair = VaultCrypto.generateRsaKeyPair()
+        val rsaPubBytes = rsaPair.public.encoded
+        val rsaPrivBytes = rsaPair.private.encoded
+
+        try {
+            val wrappedDek = VaultCrypto.aesGcmEncrypt(kek, dek)
+            val wrappedRsaPriv = VaultCrypto.aesGcmEncrypt(dek, rsaPrivBytes)
+
+            val json = JSONObject().apply {
+                put("version", 1)
+                put("realSalt", b64Encode(salt))
+                put("realWrappedDek", b64Encode(wrappedDek))
+                put("rsaPublicKey", b64Encode(rsaPubBytes))
+                put("realWrappedRsaPriv", b64Encode(wrappedRsaPriv))
+                put("stealthCalculatorEnabled", stealthCalculator)
+                put("flagSecureEnabled", true)
+                put("panicLockEnabled", true)
+                put("biometricEnabled", false)
+                put("intruderPhotoEnabled", false)
+                put("autoLockSeconds", 30)
+                put("launcherIdentity", LauncherIdentity.CALCULATOR.name)
+            }
+            writeMetaAtomic(json)
+            activateSession(VaultMode.REAL, dek, rsaPrivBytes)
+            _settings.value = loadSettingsInternal()
+        } finally {
+            VaultCrypto.wipe(kek)
+        }
+    }
+
+    @Synchronized
+    fun unlockWithPin(pin: String): UnlockResult {
+        if (!metaFile.exists()) return UnlockResult.INVALID_PIN
+        val json = runCatching { JSONObject(metaFile.readText()) }.getOrNull() ?: return UnlockResult.INVALID_PIN
+        val pinChars = pin.toCharArray()
+
+        // 1. Pokušaj otključati PRAVI trezor
+        val realSalt = b64Decode(json.getString("realSalt"))
+        val realWrappedDek = b64Decode(json.getString("realWrappedDek"))
+        val realKek = VaultCrypto.deriveKekFromPin(pinChars, realSalt)
+        try {
+            val dek = runCatching { VaultCrypto.aesGcmDecrypt(realKek, realWrappedDek) }.getOrNull()
+            if (dek != null) {
+                val rsaPriv = if (json.has("realWrappedRsaPriv")) {
+                    runCatching {
+                        VaultCrypto.aesGcmDecrypt(dek, b64Decode(json.getString("realWrappedRsaPriv")))
+                    }.getOrNull()
+                } else null
+                activateSession(VaultMode.REAL, dek, rsaPriv)
+                return UnlockResult.REAL_UNLOCKED
+            }
+        } finally {
+            VaultCrypto.wipe(realKek)
+        }
+
+        // 2. Pokušaj otključati DECOY trezor (ako postoji)
+        if (json.has("decoySalt") && json.has("decoyWrappedDek")) {
+            val decoySalt = b64Decode(json.getString("decoySalt"))
+            val decoyWrappedDek = b64Decode(json.getString("decoyWrappedDek"))
+            val decoyKek = VaultCrypto.deriveKekFromPin(pinChars, decoySalt)
+            try {
+                val dekDecoy = runCatching { VaultCrypto.aesGcmDecrypt(decoyKek, decoyWrappedDek) }.getOrNull()
+                if (dekDecoy != null) {
+                    activateSession(VaultMode.DECOY, dekDecoy, null)
+                    return UnlockResult.DECOY_UNLOCKED
+                }
+            } finally {
+                VaultCrypto.wipe(decoyKek)
+            }
+        }
+
+        return UnlockResult.INVALID_PIN
+    }
+
+    /**
+     * Priprema Cipher za uključivanje biometrije (encrypt mode).
+     */
+    fun createBiometricEncryptCipher(): Cipher? {
+        return runCatching {
+            val secretKey = getOrCreateBiometricKey()
+            Cipher.getInstance("AES/GCM/NoPadding").apply {
+                init(Cipher.ENCRYPT_MODE, secretKey)
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Priprema Cipher za biometrijsko otključavanje (decrypt mode).
+     */
+    fun createBiometricDecryptCipher(): Cipher? {
+        if (!metaFile.exists()) return null
+        return runCatching {
+            val json = JSONObject(metaFile.readText())
+            if (!json.optBoolean("biometricEnabled", false)) return null
+            if (!json.has("bioIv") || !json.has("bioWrappedDek")) return null
+            val iv = b64Decode(json.getString("bioIv"))
+            val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            val secretKey = keyStore.getKey(keystoreAlias, null) as? SecretKey ?: return null
+            Cipher.getInstance("AES/GCM/NoPadding").apply {
+                init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(128, iv))
+            }
+        }.getOrNull()
+    }
+
+    @Synchronized
+    fun completeEnableBiometric(authenticatedEncryptCipher: Cipher): Boolean {
+        val dek = activeDek ?: return false
+        if (activeMode != VaultMode.REAL) return false
+        return runCatching {
+            val wrapped = authenticatedEncryptCipher.doFinal(dek)
+            val iv = authenticatedEncryptCipher.iv
+            val json = JSONObject(metaFile.readText())
+            json.put("biometricEnabled", true)
+            json.put("bioIv", b64Encode(iv))
+            json.put("bioWrappedDek", b64Encode(wrapped))
+            writeMetaAtomic(json)
+            _settings.value = loadSettingsInternal()
+            true
+        }.getOrDefault(false)
+    }
+
+    @Synchronized
+    fun disableBiometric() {
+        if (!metaFile.exists()) return
+        val json = JSONObject(metaFile.readText())
+        json.put("biometricEnabled", false)
+        json.remove("bioIv")
+        json.remove("bioWrappedDek")
+        writeMetaAtomic(json)
+        runCatching {
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (ks.containsAlias(keystoreAlias)) ks.deleteEntry(keystoreAlias)
+        }
+        _settings.value = loadSettingsInternal()
+    }
+
+    @Synchronized
+    fun unlockWithBiometric(authenticatedDecryptCipher: Cipher): Boolean {
+        if (!metaFile.exists()) return false
+        return runCatching {
+            val json = JSONObject(metaFile.readText())
+            val wrapped = b64Decode(json.getString("bioWrappedDek"))
+            val dek = authenticatedDecryptCipher.doFinal(wrapped)
+            val rsaPriv = if (json.has("realWrappedRsaPriv")) {
+                VaultCrypto.aesGcmDecrypt(dek, b64Decode(json.getString("realWrappedRsaPriv")))
+            } else null
+            activateSession(VaultMode.REAL, dek, rsaPriv)
+            true
+        }.getOrDefault(false)
+    }
+
+    @Synchronized
+    fun changePin(currentPin: String, newPin: String): Boolean {
+        if (newPin.length !in 4..12 || !newPin.all { it.isDigit() }) return false
+        if (!metaFile.exists()) return false
+        val json = JSONObject(metaFile.readText())
+
+        // Provjeri da novi PIN nije identičan Decoy PIN-u
+        if (activeMode == VaultMode.REAL && json.has("decoySalt") && json.has("decoyWrappedDek")) {
+            val decoyKek = VaultCrypto.deriveKekFromPin(newPin.toCharArray(), b64Decode(json.getString("decoySalt")))
+            val collides = try {
+                runCatching {
+                    VaultCrypto.aesGcmDecrypt(decoyKek, b64Decode(json.getString("decoyWrappedDek")))
+                }.isSuccess
+            } finally {
+                VaultCrypto.wipe(decoyKek)
+            }
+            if (collides) return false
+        }
+
+        val saltKey = if (activeMode == VaultMode.DECOY) "decoySalt" else "realSalt"
+        val dekKey = if (activeMode == VaultMode.DECOY) "decoyWrappedDek" else "realWrappedDek"
+
+        val oldSalt = b64Decode(json.getString(saltKey))
+        val oldWrapped = b64Decode(json.getString(dekKey))
+        val oldKek = VaultCrypto.deriveKekFromPin(currentPin.toCharArray(), oldSalt)
+        val dek = try {
+            runCatching { VaultCrypto.aesGcmDecrypt(oldKek, oldWrapped) }.getOrNull()
+        } finally {
+            VaultCrypto.wipe(oldKek)
+        } ?: return false
+
+        val newSalt = VaultCrypto.generateRandomBytes(VaultCrypto.SALT_SIZE_BYTES)
+        val newKek = VaultCrypto.deriveKekFromPin(newPin.toCharArray(), newSalt)
+        return try {
+            val newWrapped = VaultCrypto.aesGcmEncrypt(newKek, dek)
+            json.put(saltKey, b64Encode(newSalt))
+            json.put(dekKey, b64Encode(newWrapped))
+            writeMetaAtomic(json)
+            true
+        } finally {
+            VaultCrypto.wipe(newKek, dek)
+        }
+    }
+
+    @Synchronized
+    fun setupDecoyPin(decoyPin: String): Boolean {
+        if (activeMode != VaultMode.REAL) return false
+        if (decoyPin.length !in 4..12 || !decoyPin.all { it.isDigit() }) return false
+        val json = JSONObject(metaFile.readText())
+
+        // Osiguraj da Decoy PIN nije isti kao Real PIN
+        val realKekTest = VaultCrypto.deriveKekFromPin(decoyPin.toCharArray(), b64Decode(json.getString("realSalt")))
+        val sameAsReal = try {
+            runCatching {
+                VaultCrypto.aesGcmDecrypt(realKekTest, b64Decode(json.getString("realWrappedDek")))
+            }.isSuccess
+        } finally {
+            VaultCrypto.wipe(realKekTest)
+        }
+        if (sameAsReal) return false
+
+        // Ako već postoji Decoy DEK i korisnik mijenja Decoy PIN, generiramo novi čisti decoy trezor
+        val decoyDek = VaultCrypto.generateRandomBytes(VaultCrypto.KEY_SIZE_BYTES)
+        val decoySalt = VaultCrypto.generateRandomBytes(VaultCrypto.SALT_SIZE_BYTES)
+        val decoyKek = VaultCrypto.deriveKekFromPin(decoyPin.toCharArray(), decoySalt)
+        return try {
+            // Očisti staru decoy bazu/fajlove ako je postojala
+            context.deleteDatabase("decoy_vault.db")
+            File(context.filesDir, "files_decoy").deleteRecursively()
+
+            val wrapped = VaultCrypto.aesGcmEncrypt(decoyKek, decoyDek)
+            json.put("decoySalt", b64Encode(decoySalt))
+            json.put("decoyWrappedDek", b64Encode(wrapped))
+            writeMetaAtomic(json)
+            _settings.value = loadSettingsInternal()
+            true
+        } finally {
+            VaultCrypto.wipe(decoyDek, decoyKek)
+        }
+    }
+
+    @Synchronized
+    fun removeDecoyPin() {
+        if (activeMode != VaultMode.REAL || !metaFile.exists()) return
+        val json = JSONObject(metaFile.readText())
+        json.remove("decoySalt")
+        json.remove("decoyWrappedDek")
+        writeMetaAtomic(json)
+        context.deleteDatabase("decoy_vault.db")
+        File(context.filesDir, "files_decoy").deleteRecursively()
+        _settings.value = loadSettingsInternal()
+    }
+
+    @Synchronized
+    fun updateSettings(transform: (VaultSettingsData) -> VaultSettingsData) {
+        if (!metaFile.exists()) return
+        val updated = transform(_settings.value)
+        val json = JSONObject(metaFile.readText())
+        json.put("stealthCalculatorEnabled", updated.stealthCalculatorEnabled)
+        json.put("flagSecureEnabled", updated.flagSecureEnabled)
+        json.put("panicLockEnabled", updated.panicLockEnabled)
+        json.put("intruderPhotoEnabled", updated.intruderPhotoEnabled)
+        json.put("autoLockSeconds", updated.autoLockSeconds)
+        json.put("launcherIdentity", updated.launcherIdentity.name)
+        writeMetaAtomic(json)
+        _settings.value = loadSettingsInternal()
+    }
+
+    @Synchronized
+    fun lock() {
+        VaultCrypto.wipe(activeDek, activeDbKey, activeFilesKey, activeRsaPrivateKey)
+        activeDek = null
+        activeDbKey = null
+        activeFilesKey = null
+        activeRsaPrivateKey = null
+        activeMode = null
+        _sessionState.value = if (metaFile.exists()) VaultSessionState.Locked else VaultSessionState.NeedsSetup
+    }
+
+    private fun activateSession(mode: VaultMode, dek: ByteArray, rsaPriv: ByteArray?) {
+        VaultCrypto.wipe(activeDek, activeDbKey, activeFilesKey, activeRsaPrivateKey)
+        activeDek = dek
+        activeDbKey = VaultCrypto.hkdfSha256(dek, "db-key")
+        activeFilesKey = VaultCrypto.hkdfSha256(dek, "file-key")
+        activeRsaPrivateKey = rsaPriv
+        activeMode = mode
+        _sessionState.value = VaultSessionState.Unlocked(mode)
+    }
+
+    private fun getOrCreateBiometricKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (ks.containsAlias(keystoreAlias)) {
+            ks.deleteEntry(keystoreAlias)
+        }
+        val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val spec = KeyGenParameterSpec.Builder(
+            keystoreAlias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setUserAuthenticationRequired(true)
+            .setInvalidatedByBiometricEnrollment(true)
+            .build()
+        keyGen.init(spec)
+        return keyGen.generateKey()
+    }
+
+    private fun loadSettingsInternal(): VaultSettingsData {
+        if (!metaFile.exists()) return VaultSettingsData()
+        return runCatching {
+            val json = JSONObject(metaFile.readText())
+            val identity = runCatching {
+                LauncherIdentity.valueOf(json.optString("launcherIdentity", LauncherIdentity.CALCULATOR.name))
+            }.getOrDefault(LauncherIdentity.CALCULATOR)
+            VaultSettingsData(
+                stealthCalculatorEnabled = json.optBoolean("stealthCalculatorEnabled", true),
+                flagSecureEnabled = json.optBoolean("flagSecureEnabled", true),
+                panicLockEnabled = json.optBoolean("panicLockEnabled", true),
+                biometricEnabled = json.optBoolean("biometricEnabled", false),
+                intruderPhotoEnabled = json.optBoolean("intruderPhotoEnabled", false),
+                hasDecoyPin = json.has("decoySalt") && json.has("decoyWrappedDek"),
+                autoLockSeconds = json.optInt("autoLockSeconds", 30),
+                launcherIdentity = identity
+            )
+        }.getOrDefault(VaultSettingsData())
+    }
+
+    private fun writeMetaAtomic(json: JSONObject) {
+        val tmp = File(metaFile.parentFile, "vault_meta.json.tmp")
+        tmp.writeText(json.toString())
+        if (!tmp.renameTo(metaFile)) {
+            tmp.copyTo(metaFile, overwrite = true)
+            tmp.delete()
+        }
+    }
+
+    private fun b64Encode(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
+    private fun b64Decode(str: String): ByteArray = Base64.decode(str, Base64.NO_WRAP)
+}
