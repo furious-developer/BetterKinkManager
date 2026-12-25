@@ -66,6 +66,12 @@ interface MediaDao {
     @Query("UPDATE media_items SET storageLocation = :location, externalDocUri = :docUri WHERE id = :id")
     suspend fun updateStorageLocation(id: String, location: String, docUri: String?)
 
+    @Query("UPDATE media_items SET dHash = :dHash WHERE id = :id")
+    suspend fun updateDHash(id: String, dHash: Long)
+
+    @Query("SELECT * FROM media_items WHERE type = 'VIDEO' AND lastPositionMs > 3000 ORDER BY createdAt DESC LIMIT 1")
+    suspend fun getLastWatchedVideo(): MediaItemEntity?
+
     @Query("DELETE FROM media_items WHERE id = :id")
     suspend fun deleteById(id: String)
 
@@ -104,6 +110,12 @@ interface AlbumDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(album: AlbumEntity)
+
+    @Query("UPDATE albums SET isLocked = :locked WHERE id = :id")
+    suspend fun updateLocked(id: String, locked: Boolean)
+
+    @Query("UPDATE albums SET isHidden = :hidden WHERE id = :id")
+    suspend fun updateHidden(id: String, hidden: Boolean)
 
     @Query("DELETE FROM albums WHERE id = :id")
     suspend fun deleteById(id: String)
@@ -332,5 +344,55 @@ interface AdultAccountDao {
     suspend fun updateFavorite(id: String, fav: Boolean)
 
     @Query("DELETE FROM adult_accounts WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+// --- v4.0 DAOs ---
+
+@Dao
+interface SessionLogDao {
+    @Query("SELECT * FROM session_logs ORDER BY dateMs DESC")
+    fun observeAll(): Flow<List<SessionLogEntity>>
+
+    @Query("SELECT * FROM session_logs ORDER BY dateMs DESC")
+    suspend fun getAllSnapshot(): List<SessionLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(log: SessionLogEntity)
+
+    @Query("DELETE FROM session_logs WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface WishlistDao {
+    @Query("SELECT * FROM wishlist_items ORDER BY purchased ASC, createdAt DESC")
+    fun observeAll(): Flow<List<WishlistItemEntity>>
+
+    @Query("SELECT * FROM wishlist_items ORDER BY createdAt DESC")
+    suspend fun getAllSnapshot(): List<WishlistItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: WishlistItemEntity)
+
+    @Query("UPDATE wishlist_items SET purchased = :purchased WHERE id = :id")
+    suspend fun updatePurchased(id: String, purchased: Boolean)
+
+    @Query("DELETE FROM wishlist_items WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface ChatArchiveDao {
+    @Query("SELECT * FROM chat_archives WHERE partnerId = :partnerId ORDER BY importedAt DESC")
+    fun observeForPartner(partnerId: String): Flow<List<ChatArchiveEntity>>
+
+    @Query("SELECT * FROM chat_archives ORDER BY importedAt DESC")
+    suspend fun getAllSnapshot(): List<ChatArchiveEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(archive: ChatArchiveEntity)
+
+    @Query("DELETE FROM chat_archives WHERE id = :id")
     suspend fun deleteById(id: String)
 }

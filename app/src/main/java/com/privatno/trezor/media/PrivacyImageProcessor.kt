@@ -16,6 +16,8 @@ import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
+import android.media.FaceDetector
+import android.graphics.PointF
 import androidx.core.content.FileProvider
 import com.privatno.trezor.security.SafeShareCleaner
 import com.privatno.trezor.security.SessionKeyManager
@@ -123,6 +125,68 @@ object PrivacyImageProcessor {
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         return BitmapFactory.decodeByteArray(sourceBytes, 0, sourceBytes.size, opts)
+    }
+
+    /**
+     * #51 100% offline prepoznavanje lica pomoću ugrađenog Android FaceDetector API-ja (0 MB dodataka).
+     * Vraća normalizirane CensorShape oblike preko svakog pronađenog lica ili očiju.
+     */
+    fun detectFaceCensorShapes(
+        sourceBytes: ByteArray,
+        rotationDegrees: Int,
+        crop: CropRect,
+        mode: CensorMode,
+        shapeType: CensorShapeType = CensorShapeType.OVAL
+    ): List<CensorShape> {
+        val decoded = decodeForEditor(sourceBytes, maxDimension = 1000) ?: return emptyList()
+        val rotated = if (rotationDegrees % 360 != 0) {
+            val m = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
+            Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true).also {
+                if (it !== decoded) decoded.recycle()
+            }
+        } else decoded
+
+        val cropped = if (!crop.isFull()) {
+            val x = (crop.left.coerceIn(0f, 0.9f) * rotated.width).toInt()
+            val y = (crop.top.coerceIn(0f, 0.9f) * rotated.height).toInt()
+            val cw = ((crop.right * rotated.width).toInt() - x).coerceAtLeast(16).coerceAtMost(rotated.width - x)
+            val ch = ((crop.bottom * rotated.height).toInt() - y).coerceAtLeast(16).coerceAtMost(rotated.height - y)
+            Bitmap.createBitmap(rotated, x, y, cw, ch).also { if (it !== rotated) rotated.recycle() }
+        } else rotated
+
+        // FaceDetector zahtijeva parnu širinu i RGB_565 format
+        val evenW = (cropped.width and 1.inv()).coerceAtLeast(2)
+        val h = cropped.height.coerceAtLeast(2)
+        val rgb565 = Bitmap.createBitmap(evenW, h, Bitmap.Config.RGB_565)
+        Canvas(rgb565).drawBitmap(cropped, 0f, 0f, null)
+        cropped.recycle()
+
+        val detector = FaceDetector(evenW, h, 8)
+        val faces = arrayOfNulls<FaceDetector.Face>(8)
+        val found = detector.findFaces(rgb565, faces)
+        rgb565.recycle()
+
+        val result = mutableListOf<CensorShape>()
+        val mid = PointF()
+        for (i in 0 until found) {
+            val f = faces[i] ?: continue
+            f.getMidPoint(mid)
+            val eyeDist = f.eyesDistance().coerceAtLeast(evenW * 0.04f)
+            if (shapeType == CensorShapeType.EYE_BAR) {
+                val l = ((mid.x - eyeDist * 1.25f) / evenW).coerceIn(0f, 1f)
+                val r = ((mid.x + eyeDist * 1.25f) / evenW).coerceIn(0f, 1f)
+                val t = ((mid.y - eyeDist * 0.42f) / h).coerceIn(0f, 1f)
+                val b = ((mid.y + eyeDist * 0.42f) / h).coerceIn(0f, 1f)
+                result.add(CensorShape(CensorShapeType.EYE_BAR, CensorMode.SOLID_BLACK, l, t, r, b))
+            } else {
+                val l = ((mid.x - eyeDist * 1.35f) / evenW).coerceIn(0f, 1f)
+                val r = ((mid.x + eyeDist * 1.35f) / evenW).coerceIn(0f, 1f)
+                val t = ((mid.y - eyeDist * 1.45f) / h).coerceIn(0f, 1f)
+                val b = ((mid.y + eyeDist * 1.85f) / h).coerceIn(0f, 1f)
+                result.add(CensorShape(shapeType, mode, l, t, r, b))
+            }
+        }
+        return result
     }
 
     /**

@@ -24,9 +24,12 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         KinkEntryEntity::class,
         CustomPromptEntity::class,
         SmartPlaylistEntity::class,
-        AdultAccountEntity::class
+        AdultAccountEntity::class,
+        SessionLogEntity::class,
+        WishlistItemEntity::class,
+        ChatArchiveEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class VaultDatabase : RoomDatabase() {
@@ -43,6 +46,9 @@ abstract class VaultDatabase : RoomDatabase() {
     abstract fun customPromptDao(): CustomPromptDao
     abstract fun smartPlaylistDao(): SmartPlaylistDao
     abstract fun adultAccountDao(): AdultAccountDao
+    abstract fun sessionLogDao(): SessionLogDao
+    abstract fun wishlistDao(): WishlistDao
+    abstract fun chatArchiveDao(): ChatArchiveDao
 
     companion object {
         @Volatile
@@ -169,6 +175,66 @@ abstract class VaultDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `albums` ADD COLUMN `isLocked` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `albums` ADD COLUMN `isHidden` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `media_items` ADD COLUMN `dHash` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `sexting_notes` ADD COLUMN `attachedMediaIdsCsv` TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `session_logs` (
+                        `id` TEXT NOT NULL,
+                        `partnerId` TEXT,
+                        `title` TEXT NOT NULL,
+                        `dateMs` INTEGER NOT NULL,
+                        `rating` INTEGER NOT NULL,
+                        `notes` TEXT NOT NULL,
+                        `linkedMediaIdsCsv` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_session_logs_partnerId` ON `session_logs` (`partnerId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `wishlist_items` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `price` TEXT NOT NULL,
+                        `sizeInfo` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `partnerName` TEXT NOT NULL,
+                        `purchased` INTEGER NOT NULL,
+                        `notes` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `chat_archives` (
+                        `id` TEXT NOT NULL,
+                        `partnerId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `messagesJson` TEXT NOT NULL,
+                        `messageCount` INTEGER NOT NULL,
+                        `importedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`partnerId`) REFERENCES `partners`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_chat_archives_partnerId` ON `chat_archives` (`partnerId`)")
+            }
+        }
+
         fun openEncrypted(
             context: Context,
             dbName: String,
@@ -189,7 +255,7 @@ abstract class VaultDatabase : RoomDatabase() {
                 dbName
             )
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
         }
     }

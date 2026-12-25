@@ -37,7 +37,10 @@ object KinkOwners {
 data class AlbumEntity(
     @PrimaryKey val id: String,
     val name: String,
-    val createdAt: Long
+    val createdAt: Long,
+    // v4.0: dodatno zaključani (#13) i skriveni u Travel Modeu (#59) albumi
+    val isLocked: Boolean = false,
+    val isHidden: Boolean = false
 )
 
 @Entity(
@@ -67,16 +70,13 @@ data class MediaItemEntity(
     val encryptedThumbName: String? = null,
     val createdAt: Long,
     val notes: String = "",
-    // v3.0 polja (#4 ocjene, #49 SD/USB-C vanjska pohrana)
     val rating: Int = 0,
     val storageLocation: String = StorageLocations.INTERNAL,
-    val externalDocUri: String? = null
+    val externalDocUri: String? = null,
+    // v4.0: 64-bit perceptual hash za pronalaženje vizualno sličnih slika (#53)
+    val dHash: Long = 0L
 ) {
-    fun tagList(): List<String> = tagsCsv
-        .split(",")
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-
+    fun tagList(): List<String> = tagsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
     fun isExternal(): Boolean = storageLocation == StorageLocations.EXTERNAL_SAF && !externalDocUri.isNullOrBlank()
 }
 
@@ -109,8 +109,13 @@ data class SextingNoteEntity(
     val tagsCsv: String = "",
     val isFavorite: Boolean = false,
     val createdAt: Long,
-    val updatedAt: Long
-)
+    val updatedAt: Long,
+    // v4.0: ugrađene slike u ilustriranim pričama/scenarijima (#58)
+    val attachedMediaIdsCsv: String = ""
+) {
+    fun attachedMediaIds(): List<String> =
+        attachedMediaIdsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+}
 
 @Entity(tableName = "partners")
 data class PartnerEntity(
@@ -121,30 +126,16 @@ data class PartnerEntity(
     val boundaries: String = "",
     val notes: String = "",
     val createdAt: Long,
-    // v3.0 (#35) kratki micro-ID kod za diskretne vodene žigove (npr. P01)
     val microCode: String = ""
 )
 
 @Entity(
     tableName = "share_logs",
     foreignKeys = [
-        ForeignKey(
-            entity = PartnerEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["partnerId"],
-            onDelete = ForeignKey.CASCADE
-        ),
-        ForeignKey(
-            entity = MediaItemEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["mediaItemId"],
-            onDelete = ForeignKey.CASCADE
-        )
+        ForeignKey(entity = PartnerEntity::class, parentColumns = ["id"], childColumns = ["partnerId"], onDelete = ForeignKey.CASCADE),
+        ForeignKey(entity = MediaItemEntity::class, parentColumns = ["id"], childColumns = ["mediaItemId"], onDelete = ForeignKey.CASCADE)
     ],
-    indices = [
-        Index(value = ["partnerId"]),
-        Index(value = ["mediaItemId"])
-    ]
+    indices = [Index(value = ["partnerId"]), Index(value = ["mediaItemId"])]
 )
 data class ShareLogEntity(
     @PrimaryKey val id: String,
@@ -176,8 +167,6 @@ data class IntruderLogEntity(
     val acknowledged: Boolean = false
 )
 
-// --- v2.0 Entiteti ---
-
 @Entity(tableName = "sexting_sets")
 data class SextingSetEntity(
     @PrimaryKey val id: String,
@@ -188,14 +177,7 @@ data class SextingSetEntity(
 
 @Entity(
     tableName = "sexting_set_steps",
-    foreignKeys = [
-        ForeignKey(
-            entity = SextingSetEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["setId"],
-            onDelete = ForeignKey.CASCADE
-        )
-    ],
+    foreignKeys = [ForeignKey(entity = SextingSetEntity::class, parentColumns = ["id"], childColumns = ["setId"], onDelete = ForeignKey.CASCADE)],
     indices = [Index(value = ["setId"])]
 )
 data class SextingSetStepEntity(
@@ -209,23 +191,10 @@ data class SextingSetStepEntity(
 @Entity(
     tableName = "sexting_set_send_logs",
     foreignKeys = [
-        ForeignKey(
-            entity = SextingSetEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["setId"],
-            onDelete = ForeignKey.CASCADE
-        ),
-        ForeignKey(
-            entity = PartnerEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["partnerId"],
-            onDelete = ForeignKey.CASCADE
-        )
+        ForeignKey(entity = SextingSetEntity::class, parentColumns = ["id"], childColumns = ["setId"], onDelete = ForeignKey.CASCADE),
+        ForeignKey(entity = PartnerEntity::class, parentColumns = ["id"], childColumns = ["partnerId"], onDelete = ForeignKey.CASCADE)
     ],
-    indices = [
-        Index(value = ["setId"]),
-        Index(value = ["partnerId"])
-    ]
+    indices = [Index(value = ["setId"]), Index(value = ["partnerId"])]
 )
 data class SextingSetSendLogEntity(
     @PrimaryKey val id: String,
@@ -235,10 +204,7 @@ data class SextingSetSendLogEntity(
     val sentAt: Long
 )
 
-@Entity(
-    tableName = "kink_entries",
-    indices = [Index(value = ["ownerId"])]
-)
+@Entity(tableName = "kink_entries", indices = [Index(value = ["ownerId"])])
 data class KinkEntryEntity(
     @PrimaryKey val id: String,
     val ownerId: String,
@@ -258,13 +224,11 @@ data class CustomPromptEntity(
     val createdAt: Long
 )
 
-// --- v3.0 Entiteti: Smart Playlists (#24) & Enkriptirani 18+ Alt-Računi (#47) ---
-
 @Entity(tableName = "smart_playlists")
 data class SmartPlaylistEntity(
     @PrimaryKey val id: String,
     val name: String,
-    val mediaTypeFilter: String = "ALL", // ALL, IMAGE, GIF, VIDEO
+    val mediaTypeFilter: String = "ALL",
     val requiredTag: String = "",
     val minDurationMin: Int = 0,
     val minRating: Int = 0,
@@ -286,4 +250,49 @@ data class AdultAccountEntity(
     val notes: String = "",
     val isFavorite: Boolean = false,
     val updatedAt: Long
+)
+
+// --- v4.0 Entiteti: Dnevnik susreta (#16), Lista želja/opreme (#17), Arhiva razgovora (#54) ---
+
+@Entity(tableName = "session_logs", indices = [Index(value = ["partnerId"])])
+data class SessionLogEntity(
+    @PrimaryKey val id: String,
+    val partnerId: String? = null,
+    val title: String,
+    val dateMs: Long,
+    val rating: Int = 5,
+    val notes: String = "",
+    val linkedMediaIdsCsv: String = "",
+    val createdAt: Long
+) {
+    fun linkedMediaIds(): List<String> =
+        linkedMediaIdsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+}
+
+@Entity(tableName = "wishlist_items")
+data class WishlistItemEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val category: String = "Igračke",
+    val price: String = "",
+    val sizeInfo: String = "",
+    val url: String = "",
+    val partnerName: String = "",
+    val purchased: Boolean = false,
+    val notes: String = "",
+    val createdAt: Long
+)
+
+@Entity(
+    tableName = "chat_archives",
+    foreignKeys = [ForeignKey(entity = PartnerEntity::class, parentColumns = ["id"], childColumns = ["partnerId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index(value = ["partnerId"])]
+)
+data class ChatArchiveEntity(
+    @PrimaryKey val id: String,
+    val partnerId: String,
+    val title: String,
+    val messagesJson: String,
+    val messageCount: Int,
+    val importedAt: Long
 )

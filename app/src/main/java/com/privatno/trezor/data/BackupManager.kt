@@ -290,15 +290,21 @@ object VaultBackupSerializer {
         kinkEntries: List<KinkEntryEntity> = emptyList(),
         customPrompts: List<CustomPromptEntity> = emptyList(),
         smartPlaylists: List<SmartPlaylistEntity> = emptyList(),
-        adultAccounts: List<AdultAccountEntity> = emptyList()
+        adultAccounts: List<AdultAccountEntity> = emptyList(),
+        sessionLogs: List<SessionLogEntity> = emptyList(),
+        wishlistItems: List<WishlistItemEntity> = emptyList(),
+        chatArchives: List<ChatArchiveEntity> = emptyList()
     ): String {
         val root = JSONObject()
-        root.put("version", 3)
+        root.put("version", 4)
         root.put("exportedAt", System.currentTimeMillis())
 
         root.put("albums", JSONArray().apply {
             albums.forEach { a ->
-                put(JSONObject().apply { put("id", a.id); put("name", a.name); put("createdAt", a.createdAt) })
+                put(JSONObject().apply {
+                    put("id", a.id); put("name", a.name); put("createdAt", a.createdAt)
+                    put("isLocked", a.isLocked); put("isHidden", a.isHidden)
+                })
             }
         })
 
@@ -313,7 +319,7 @@ object VaultBackupSerializer {
                     put("encryptedFileName", m.encryptedFileName)
                     put("encryptedThumbName", m.encryptedThumbName ?: JSONObject.NULL)
                     put("createdAt", m.createdAt); put("notes", m.notes)
-                    put("rating", m.rating)
+                    put("rating", m.rating); put("dHash", m.dHash)
                 })
             }
         })
@@ -333,6 +339,7 @@ object VaultBackupSerializer {
                     put("id", n.id); put("category", n.category); put("title", n.title); put("content", n.content)
                     put("tagsCsv", n.tagsCsv); put("isFavorite", n.isFavorite)
                     put("createdAt", n.createdAt); put("updatedAt", n.updatedAt)
+                    put("attachedMediaIdsCsv", n.attachedMediaIdsCsv)
                 })
             }
         })
@@ -431,6 +438,38 @@ object VaultBackupSerializer {
                     put("email", acc.email); put("password", acc.password); put("url", acc.url)
                     put("recoveryCodes", acc.recoveryCodes); put("notes", acc.notes)
                     put("isFavorite", acc.isFavorite); put("updatedAt", acc.updatedAt)
+                })
+            }
+        })
+
+        root.put("sessionLogs", JSONArray().apply {
+            sessionLogs.forEach { sl ->
+                put(JSONObject().apply {
+                    put("id", sl.id); put("partnerId", sl.partnerId ?: JSONObject.NULL)
+                    put("title", sl.title); put("dateMs", sl.dateMs); put("rating", sl.rating)
+                    put("notes", sl.notes); put("linkedMediaIdsCsv", sl.linkedMediaIdsCsv)
+                    put("createdAt", sl.createdAt)
+                })
+            }
+        })
+
+        root.put("wishlistItems", JSONArray().apply {
+            wishlistItems.forEach { w ->
+                put(JSONObject().apply {
+                    put("id", w.id); put("title", w.title); put("category", w.category)
+                    put("price", w.price); put("sizeInfo", w.sizeInfo); put("url", w.url)
+                    put("partnerName", w.partnerName); put("purchased", w.purchased)
+                    put("notes", w.notes); put("createdAt", w.createdAt)
+                })
+            }
+        })
+
+        root.put("chatArchives", JSONArray().apply {
+            chatArchives.forEach { ca ->
+                put(JSONObject().apply {
+                    put("id", ca.id); put("partnerId", ca.partnerId); put("title", ca.title)
+                    put("messagesJson", ca.messagesJson); put("messageCount", ca.messageCount)
+                    put("importedAt", ca.importedAt)
                 })
             }
         })

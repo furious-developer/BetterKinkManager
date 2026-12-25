@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.ShoppingBag
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
@@ -47,6 +48,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -91,6 +93,7 @@ import com.privatno.trezor.data.MediaItemEntity
 import com.privatno.trezor.data.MediaTypes
 import com.privatno.trezor.data.VaultRepository
 import com.privatno.trezor.data.VaultV3Helpers
+import com.privatno.trezor.data.WishlistItemEntity
 import com.privatno.trezor.media.AudioPitchShifter
 import com.privatno.trezor.media.EncryptedExoDataSource
 import com.privatno.trezor.media.EncryptedExoDataSourceFactory
@@ -113,11 +116,12 @@ fun AudioLinksScreen(repository: VaultRepository) {
     val snackbarHostState = remember { SnackbarHostState() }
     val settings by repository.sessionManager.settings.collectAsState()
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Audio, 1 = Linkovi, 2 = Računi (#47)
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Audio, 1 = Linkovi, 2 = Računi (#47), 3 = Želje (#17)
 
     val audioItems by repository.observeAudio().collectAsState(initial = emptyList())
     val bookmarks by repository.observeBookmarks().collectAsState(initial = emptyList())
     val accounts by repository.observeAdultAccounts().collectAsState(initial = emptyList())
+    val wishlist by repository.observeWishlist().collectAsState(initial = emptyList())
 
     val exoPlayer = remember { ExoPlayer.Builder(context).build() }
     var playingItem by remember { mutableStateOf<MediaItemEntity?>(null) }
@@ -132,6 +136,8 @@ fun AudioLinksScreen(repository: VaultRepository) {
     var showAddBookmarkDialog by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<AdultAccountEntity?>(null) }
     var showAccountDialog by remember { mutableStateOf(false) }
+    var editingWishlist by remember { mutableStateOf<WishlistItemEntity?>(null) }
+    var showWishlistDialog by remember { mutableStateOf(false) }
     var audioToPitchShift by remember { mutableStateOf<MediaItemEntity?>(null) }
     var revealedPasswordIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -181,7 +187,8 @@ fun AudioLinksScreen(repository: VaultRepository) {
                     when (selectedTab) {
                         0 -> audioImportLauncher.launch(arrayOf("audio/*"))
                         1 -> showAddBookmarkDialog = true
-                        else -> { editingAccount = null; showAccountDialog = true }
+                        2 -> { editingAccount = null; showAccountDialog = true }
+                        else -> { editingWishlist = null; showWishlistDialog = true }
                     }
                 },
                 containerColor = VaultColors.AccentBright,
@@ -195,9 +202,10 @@ fun AudioLinksScreen(repository: VaultRepository) {
                 containerColor = VaultColors.Surface,
                 contentColor = VaultColors.AccentBright
             ) {
-                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Audio (${audioItems.size})") })
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Linkovi (${bookmarks.size})") })
-                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Računi (${accounts.size})") })
+                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Audio (${audioItems.size})", maxLines = 1) })
+                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Linkovi (${bookmarks.size})", maxLines = 1) })
+                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Računi (${accounts.size})", maxLines = 1) })
+                Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Želje (${wishlist.size})", maxLines = 1) })
             }
 
             when (selectedTab) {
@@ -390,7 +398,7 @@ fun AudioLinksScreen(repository: VaultRepository) {
                 }
 
                 // #47 Enkriptirani trezor 18+ alt-računa i lozinki
-                else -> {
+                2 -> {
                     if (accounts.isEmpty()) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
@@ -464,20 +472,98 @@ fun AudioLinksScreen(repository: VaultRepository) {
                         }
                     }
                 }
+
+                // #17 Privatna lista želja / opreme / igračaka / rublja (Wishlist)
+                else -> {
+                    if (wishlist.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                                Icon(Icons.Outlined.ShoppingBag, contentDescription = null, tint = VaultColors.TextSecondary)
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "Spremi privatnu listu želja za igračke, rublje, veličine, cijene i linkove — bez traga u pregledniku.",
+                                    color = VaultColors.TextSecondary,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 86.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(wishlist, key = { it.id }) { w ->
+                                Card(
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (w.purchased) VaultColors.SurfaceElevated else VaultColors.Surface
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                            Checkbox(
+                                                checked = w.purchased,
+                                                onCheckedChange = { scope.launch { repository.toggleWishlistPurchased(w) } }
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = if (w.purchased) "✓ ${w.title}" else w.title,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = if (w.purchased) VaultColors.Success else VaultColors.TextPrimary
+                                                )
+                                                Text(
+                                                    buildString {
+                                                        append(w.category)
+                                                        if (w.price.isNotBlank()) append(" • ${w.price}")
+                                                        if (w.sizeInfo.isNotBlank()) append(" • Vel: ${w.sizeInfo}")
+                                                        if (w.partnerName.isNotBlank()) append(" • Za: ${w.partnerName}")
+                                                    },
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = VaultColors.TextSecondary
+                                                )
+                                            }
+                                            if (w.url.isNotBlank()) {
+                                                IconButton(onClick = {
+                                                    runCatching {
+                                                        val norm = if (w.url.startsWith("http")) w.url else "https://${w.url}"
+                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(norm)))
+                                                    }
+                                                }) {
+                                                    Icon(Icons.Outlined.OpenInBrowser, contentDescription = "Otvori link", tint = VaultColors.AccentBright)
+                                                }
+                                            }
+                                            IconButton(onClick = { editingWishlist = w; showWishlistDialog = true }) {
+                                                Icon(Icons.Outlined.Edit, contentDescription = "Uredi", tint = VaultColors.TextSecondary)
+                                            }
+                                            IconButton(onClick = { scope.launch { repository.deleteWishlistItem(w.id) } }) {
+                                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Obriši", tint = VaultColors.Danger)
+                                            }
+                                        }
+                                        if (w.notes.isNotBlank()) {
+                                            Text(w.notes, style = MaterialTheme.typography.bodyMedium, color = VaultColors.TextSecondary, modifier = Modifier.padding(start = 12.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
-    // Dijalog: #36 Glasovni modulator (Pitch shift)
+    // Dijalog: #36 Glasovni modulator (Pitch shift) + #56 ASMR / Topli šapat filter
     audioToPitchShift?.let { sourceAudio ->
         var semitones by remember(sourceAudio.id) { mutableFloatStateOf(-4f) }
+        var applyAsmrWarmth by remember(sourceAudio.id) { mutableStateOf(false) }
         var outTitle by remember(sourceAudio.id) { mutableStateOf("${sourceAudio.title}_anon") }
         var processing by remember { mutableStateOf(false) }
 
         AlertDialog(
             onDismissRequest = { if (!processing) audioToPitchShift = null },
             containerColor = VaultColors.Surface,
-            title = { Text("Glasovni modulator (#36)") },
+            title = { Text("Glasovni modulator & ASMR (#36 / #56)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -487,24 +573,30 @@ fun AudioLinksScreen(repository: VaultRepository) {
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = semitones == -4f, onClick = { semitones = -4f }, label = { Text("Duboki (-4)") })
-                        FilterChip(selected = semitones == -2f, onClick = { semitones = -2f }, label = { Text("Blago (-2)") })
+                        FilterChip(selected = semitones == 0f, onClick = { semitones = 0f }, label = { Text("Original (0)") })
                         FilterChip(selected = semitones == 3.5f, onClick = { semitones = 3.5f }, label = { Text("Viši (+3.5)") })
                     }
                     Slider(value = semitones, onValueChange = { semitones = it }, valueRange = -6f..6f)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = applyAsmrWarmth, onCheckedChange = { applyAsmrWarmth = it })
+                        Text("ASMR / Intimni topli šapat filter (#56)", style = MaterialTheme.typography.bodyMedium, color = VaultColors.TextPrimary)
+                    }
                     OutlinedTextField(value = outTitle, onValueChange = { outTitle = it }, label = { Text("Naziv novog zapisa") }, singleLine = true)
                 }
             },
             confirmButton = {
                 Button(
-                    enabled = !processing && kotlin.math.abs(semitones) >= 0.3f,
+                    enabled = !processing && (kotlin.math.abs(semitones) >= 0.3f || applyAsmrWarmth),
                     onClick = {
                         processing = true
                         scope.launch {
-                            val res = AudioPitchShifter.createModulatedAudioInVault(context, repository, sourceAudio, semitones, outTitle)
+                            val res = AudioPitchShifter.createModulatedAudioInVault(
+                                context, repository, sourceAudio, semitones, outTitle, applyAsmrWarmth = applyAsmrWarmth
+                            )
                             processing = false
                             audioToPitchShift = null
                             val msg = when (res) {
-                                is ImportResult.Imported -> "Modulirani glas spremljen u Audio!"
+                                is ImportResult.Imported -> if (applyAsmrWarmth) "ASMR/modulirani glas spremljen u Audio!" else "Modulirani glas spremljen u Audio!"
                                 is ImportResult.Duplicate -> "Identičan zapis već postoji."
                                 is ImportResult.Failed -> res.reason
                             }
@@ -515,6 +607,68 @@ fun AudioLinksScreen(repository: VaultRepository) {
                 ) { Text(if (processing) "Obrada..." else "Generiraj") }
             },
             dismissButton = { TextButton(enabled = !processing, onClick = { audioToPitchShift = null }) { Text("Odustani") } }
+        )
+    }
+
+    // Dijalog: #17 Nova / Uredi stavka na Listi želja / opreme
+    if (showWishlistDialog) {
+        val existing = editingWishlist
+        var title by remember(existing) { mutableStateOf(existing?.title ?: "") }
+        var category by remember(existing) { mutableStateOf(existing?.category ?: "Igračke") }
+        var price by remember(existing) { mutableStateOf(existing?.price ?: "") }
+        var sizeInfo by remember(existing) { mutableStateOf(existing?.sizeInfo ?: "") }
+        var url by remember(existing) { mutableStateOf(existing?.url ?: "") }
+        var partnerName by remember(existing) { mutableStateOf(existing?.partnerName ?: "") }
+        var notes by remember(existing) { mutableStateOf(existing?.notes ?: "") }
+
+        AlertDialog(
+            onDismissRequest = { showWishlistDialog = false },
+            containerColor = VaultColors.Surface,
+            title = { Text(if (existing == null) "Nova stavka želja (#17)" else "Uredi stavku") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("Igračke", "Rublje", "BDSM / Oprema", "Ostalo").forEach { cat ->
+                            FilterChip(selected = category == cat, onClick = { category = cat }, label = { Text(cat) })
+                        }
+                    }
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Naziv stavke") }, singleLine = true)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(value = price, onValueChange = { price = it }, label = { Text("Cijena") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = sizeInfo, onValueChange = { sizeInfo = it }, label = { Text("Veličina") }, singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    OutlinedTextField(value = partnerName, onValueChange = { partnerName = it }, label = { Text("Za koga (opcionalno)") }, singleLine = true)
+                    OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Link (opcionalno)") }, singleLine = true)
+                    OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Bilješka") }, minLines = 2)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (title.isNotBlank()) {
+                            scope.launch {
+                                repository.upsertWishlistItem(
+                                    WishlistItemEntity(
+                                        id = existing?.id ?: UUID.randomUUID().toString(),
+                                        title = title.trim(),
+                                        category = category,
+                                        price = price.trim(),
+                                        sizeInfo = sizeInfo.trim(),
+                                        url = url.trim(),
+                                        partnerName = partnerName.trim(),
+                                        purchased = existing?.purchased ?: false,
+                                        notes = notes.trim(),
+                                        createdAt = existing?.createdAt ?: System.currentTimeMillis()
+                                    )
+                                )
+                            }
+                            showWishlistDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = VaultColors.AccentBright, contentColor = VaultColors.BgPrimary)
+                ) { Text("Spremi") }
+            },
+            dismissButton = { TextButton(onClick = { showWishlistDialog = false }) { Text("Odustani") } }
         )
     }
 

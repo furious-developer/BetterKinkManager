@@ -327,6 +327,34 @@ fun PrivacyEditorScreen(
 
             when (activePanel) {
                 EditorPanel.CENSOR -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            enabled = !busy && sourceBytes != null,
+                            onClick = {
+                                val raw = sourceBytes ?: return@OutlinedButton
+                                busy = true
+                                scope.launch {
+                                    val shapeChoice = if (drawTool == DrawTool.EYE_BAR) CensorShapeType.EYE_BAR else CensorShapeType.OVAL
+                                    val detected = withContext(Dispatchers.Default) {
+                                        PrivacyImageProcessor.detectFaceCensorShapes(raw, rotationDegrees, cropRect, censorMode, shapeChoice)
+                                    }
+                                    if (detected.isNotEmpty()) {
+                                        detected.forEach { shapes.add(it); undoOrder.add(false) }
+                                        statusMsg = "Auto-sakriveno lica: ${detected.size} (#51)"
+                                    } else {
+                                        statusMsg = "Lice nije automatski prepoznato — označi ručno prstom."
+                                    }
+                                    busy = false
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Auto-sakrij lice (100% offline #51)") }
+                    }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(DrawTool.entries) { tool ->
                             FilterChip(selected = drawTool == tool, onClick = { drawTool = tool }, label = { Text(tool.label) })

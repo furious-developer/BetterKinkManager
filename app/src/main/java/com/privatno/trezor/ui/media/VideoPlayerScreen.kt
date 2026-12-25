@@ -34,6 +34,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.material.icons.outlined.Audiotrack
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -41,6 +48,8 @@ import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Flip
 import androidx.compose.material.icons.outlined.Forward10
+import androidx.compose.material.icons.outlined.GifBox
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -56,7 +65,12 @@ import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import com.privatno.trezor.media.VideoV4Tools
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -176,9 +190,27 @@ fun VideoPlayerScreen(
 
     var showAddBookmarkDialog by remember { mutableStateOf(false) }
     var showTrimDialog by remember { mutableStateOf(false) }
+    var showContactSheet by remember { mutableStateOf(false) } // #2 3x3 Contact Sheet
+    var showGifDialog by remember { mutableStateOf(false) }    // #5 Video -> GIF
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var feedbackBanner by remember {
         mutableStateOf(if (settings.muteStartVideos) "Mute-Start aktivan (utišano)" else null)
+    }
+
+    // #1 Live Storyboard seek preview
+    var isSeeking by remember { mutableStateOf(false) }
+    var seekPreviewBmp by remember { mutableStateOf<Bitmap?>(null) }
+    var lastPreviewBucket by remember { mutableLongStateOf(-1L) }
+
+    // #60 Prilagodljivi skok + Jump to Action na prvu označenu scenu
+    val seekStepMs = settings.videoSeekStepSeconds.coerceIn(5, 60) * 1000L
+    var didAutoJumpAction by remember(media.id) { mutableStateOf(false) }
+    LaunchedEffect(media.id, bookmarks, settings.videoJumpToAction) {
+        if (!didAutoJumpAction && settings.videoJumpToAction && media.lastPositionMs < 3000L && bookmarks.isNotEmpty()) {
+            didAutoJumpAction = true
+            exoPlayer.seekTo(bookmarks.first().positionMs)
+            feedbackBanner = "⚡ Jump to Action: ${bookmarks.first().label}"
+        }
     }
 
     // #22 Auto-Pause pri odspajanju Bluetooth / žičnih slušalica
@@ -284,10 +316,10 @@ fun VideoPlayerScreen(
                     detectTapGestures(
                         onTap = { showControls = !showControls },
                         onDoubleTap = { offset ->
-                            val delta = if (offset.x < size.width / 2f) -10_000L else 10_000L
+                            val delta = if (offset.x < size.width / 2f) -seekStepMs else seekStepMs
                             val target = (exoPlayer.currentPosition + delta).coerceIn(0L, durationMs)
                             exoPlayer.seekTo(target)
-                            feedbackBanner = if (delta < 0) "-10 sek" else "+10 sek"
+                            feedbackBanner = if (delta < 0) "-${seekStepMs / 1000} sek" else "+${seekStepMs / 1000} sek"
                         },
                         onPress = {
                             val longPressJob = scope.launch {
@@ -431,26 +463,48 @@ fun VideoPlayerScreen(
                     }
                 }
 
-                // Brza ocjena 1-5★ (#4)
+                // Brza ocjena 1-5★ (#4) + v4 brzi alati: 3×3 Contact Sheet (#2), Video->GIF (#5), Audio-ekstraktor (#26)
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Ocjena:", color = VaultColors.TextSecondary, style = MaterialTheme.typography.labelMedium)
-                    Spacer(Modifier.width(4.dp))
-                    for (star in 1..5) {
-                        Icon(
-                            imageVector = if (star <= media.rating) Icons.Outlined.Star else Icons.Outlined.StarOutline,
-                            contentDescription = "$star zvjezdica",
-                            tint = if (star <= media.rating) VaultColors.Warning else VaultColors.TextSecondary,
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clickable {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        for (star in 1..5) {
+                            Icon(
+                                imageVector = if (star <= media.rating) Icons.Outlined.Star else Icons.Outlined.StarOutline,
+                                contentDescription = "$star zvjezdica",
+                                tint = if (star <= media.rating) VaultColors.Warning else VaultColors.TextSecondary,
+                                modifier = Modifier.size(21.dp).clickable {
                                     val next = if (media.rating == star) 0 else star
                                     scope.launch { repository.updateMediaRating(media.id, next) }
                                 }
-                        )
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        IconButton(onClick = { showContactSheet = true }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Outlined.GridView, contentDescription = "3×3 Contact Sheet (#2)", tint = VaultColors.AccentBright)
+                        }
+                        IconButton(onClick = { showGifDialog = true }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Outlined.GifBox, contentDescription = "Napravi GIF (#5)", tint = VaultColors.AccentBright)
+                        }
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    feedbackBanner = "Izvlačenje zvuka iz videa..."
+                                    val res = VideoV4Tools.extractAudioFromEncryptedVideo(context, repository, media, "${media.title}_audio")
+                                    feedbackBanner = when (res) {
+                                        is ImportResult.Imported -> "Audio spremljen u karticu Audio!"
+                                        is ImportResult.Duplicate -> "Audio već postoji."
+                                        is ImportResult.Failed -> res.reason
+                                    }
+                                }
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(Icons.Outlined.Audiotrack, contentDescription = "Izvuci audio (#26)", tint = VaultColors.AccentBright)
+                        }
                     }
                 }
             }
@@ -500,11 +554,54 @@ fun VideoPlayerScreen(
                     }
                 }
 
+                // #1 Live Storyboard seek preview sličica iznad seekbara
+                if (isSeeking) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .padding(bottom = 6.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.Black.copy(alpha = 0.85f))
+                            .padding(4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            seekPreviewBmp?.let { bmp ->
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "Preview",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(width = 148.dp, height = 84.dp).clip(RoundedCornerShape(6.dp))
+                                )
+                            }
+                            Text(formatDurationMs(currentPosMs), color = VaultColors.AccentBright, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(formatDurationMs(currentPosMs), color = Color.White, style = MaterialTheme.typography.labelMedium)
                     Slider(
                         value = currentPosMs.toFloat().coerceIn(0f, durationMs.toFloat()),
-                        onValueChange = { pos -> currentPosMs = pos.toLong(); exoPlayer.seekTo(pos.toLong()) },
+                        onValueChange = { pos ->
+                            isSeeking = true
+                            val posL = pos.toLong()
+                            currentPosMs = posL
+                            val bucket = posL / 2000L
+                            if (bucket != lastPreviewBucket) {
+                                lastPreviewBucket = bucket
+                                scope.launch {
+                                    val frame = VideoV4Tools.extractSeekPreviewFrame(repository, media, posL)
+                                    val old = seekPreviewBmp
+                                    seekPreviewBmp = frame
+                                    old?.recycle()
+                                }
+                            }
+                        },
+                        onValueChangeFinished = {
+                            exoPlayer.seekTo(currentPosMs)
+                            isSeeking = false
+                        },
                         valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
                         colors = SliderDefaults.colors(
                             thumbColor = VaultColors.AccentBright,
@@ -564,14 +661,14 @@ fun VideoPlayerScreen(
                         IconButton(onClick = { allVideos.getOrNull(currentIndex - 1)?.let { activeMediaId = it.id } }, enabled = hasPrev, modifier = Modifier.size(34.dp)) {
                             Icon(Icons.Outlined.SkipPrevious, contentDescription = "Prethodni", tint = if (hasPrev) Color.White else VaultColors.TextSecondary)
                         }
-                        IconButton(onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Outlined.Replay10, contentDescription = "-10s", tint = Color.White)
+                        IconButton(onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - seekStepMs).coerceAtLeast(0L)) }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Outlined.Replay10, contentDescription = "-${seekStepMs / 1000}s", tint = Color.White)
                         }
                         IconButton(onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() }) {
                             Icon(if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, contentDescription = "Play/Pause", tint = Color.White, modifier = Modifier.size(34.dp))
                         }
-                        IconButton(onClick = { exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(durationMs)) }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Outlined.Forward10, contentDescription = "+10s", tint = Color.White)
+                        IconButton(onClick = { exoPlayer.seekTo((exoPlayer.currentPosition + seekStepMs).coerceAtMost(durationMs)) }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Outlined.Forward10, contentDescription = "+${seekStepMs / 1000}s", tint = Color.White)
                         }
                         IconButton(onClick = { allVideos.getOrNull(currentIndex + 1)?.let { activeMediaId = it.id } }, enabled = hasNext, modifier = Modifier.size(34.dp)) {
                             Icon(Icons.Outlined.SkipNext, contentDescription = "Sljedeći", tint = if (hasNext) Color.White else VaultColors.TextSecondary)
@@ -661,6 +758,101 @@ fun VideoPlayerScreen(
                 ) { Text("Spremi") }
             },
             dismissButton = { TextButton(onClick = { showAddBookmarkDialog = false }) { Text("Odustani") } }
+        )
+    }
+
+    // #2 3×3 Contact Sheet dijalog (9 kadrova filma — dodir skače ravno na tu scenu!)
+    if (showContactSheet) {
+        var frames by remember(media.id) { mutableStateOf<List<VideoV4Tools.FrameStamp>>(emptyList()) }
+        var loadingSheet by remember(media.id) { mutableStateOf(true) }
+        LaunchedEffect(media.id) {
+            loadingSheet = true
+            frames = VideoV4Tools.extractContactSheetFrames(repository, media, count = 9)
+            loadingSheet = false
+        }
+        AlertDialog(
+            onDismissRequest = { frames.forEach { it.bitmap.recycle() }; showContactSheet = false },
+            containerColor = VaultColors.Surface,
+            title = { Text("3×3 Contact Sheet — dodirni scenu") },
+            text = {
+                if (loadingSheet) {
+                    Box(modifier = Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = VaultColors.AccentBright)
+                    }
+                } else if (frames.isEmpty()) {
+                    Text("Nije moguće generirati kadrove za ovaj video.", color = VaultColors.TextSecondary)
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.fillMaxWidth().aspectRatio(1.1f)
+                    ) {
+                        items(frames) { fr ->
+                            Box(
+                                modifier = Modifier
+                                    .aspectRatio(1.2f)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        exoPlayer.seekTo(fr.positionMs)
+                                        frames.forEach { it.bitmap.recycle() }
+                                        showContactSheet = false
+                                    }
+                            ) {
+                                Image(bitmap = fr.bitmap.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                Box(
+                                    modifier = Modifier.align(Alignment.BottomEnd).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 4.dp, vertical = 1.dp)
+                                ) { Text(formatDurationMs(fr.positionMs), color = Color.White, style = MaterialTheme.typography.labelMedium) }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { frames.forEach { it.bitmap.recycle() }; showContactSheet = false }) { Text("Zatvori") } }
+        )
+    }
+
+    // #5 Video -> Animirani GIF dijalog
+    if (showGifDialog) {
+        val startPos = exoPlayer.currentPosition
+        var durSec by remember { mutableStateOf(4) }
+        var gifTitle by remember { mutableStateOf("${media.title}_gif") }
+        var converting by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!converting) showGifDialog = false },
+            containerColor = VaultColors.Surface,
+            title = { Text("Napravi animirani GIF od ${formatDurationMs(startPos)}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Trajanje GIF-a (sprema se u mapu 'Uređene slike'):", style = MaterialTheme.typography.bodyMedium, color = VaultColors.TextSecondary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(3, 4, 6).forEach { s ->
+                            FilterChip(selected = durSec == s, onClick = { durSec = s }, label = { Text("${s}s") })
+                        }
+                    }
+                    OutlinedTextField(value = gifTitle, onValueChange = { gifTitle = it }, label = { Text("Naziv GIF-a") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !converting,
+                    onClick = {
+                        converting = true
+                        scope.launch {
+                            val res = VideoV4Tools.convertVideoClipToAnimatedGif(repository, media, startPos, durSec, gifTitle)
+                            converting = false
+                            showGifDialog = false
+                            feedbackBanner = when (res) {
+                                is ImportResult.Imported -> "GIF spremljen u mapu 'Uređene slike'!"
+                                is ImportResult.Duplicate -> "Identičan GIF već postoji."
+                                is ImportResult.Failed -> res.reason
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = VaultColors.AccentBright, contentColor = VaultColors.BgPrimary)
+                ) { Text(if (converting) "Generiranje..." else "Napravi GIF") }
+            },
+            dismissButton = { TextButton(enabled = !converting, onClick = { showGifDialog = false }) { Text("Odustani") } }
         )
     }
 

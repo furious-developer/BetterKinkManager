@@ -26,6 +26,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.core.content.ContextCompat
@@ -45,18 +48,21 @@ import com.privatno.trezor.security.VaultSessionState
 import com.privatno.trezor.ui.audio_links.AudioLinksScreen
 import com.privatno.trezor.ui.camera.SecretCameraScreen
 import com.privatno.trezor.ui.lock.CalculatorLockScreen
+import com.privatno.trezor.ui.lock.FakeCrashLockScreen
 import com.privatno.trezor.ui.lock.OnboardingScreen
 import com.privatno.trezor.ui.lock.PinLockScreen
 import com.privatno.trezor.ui.media.CollageScreen
 import com.privatno.trezor.ui.media.MediaScreen
 import com.privatno.trezor.ui.media.MediaViewerScreen
 import com.privatno.trezor.ui.media.PrivacyEditorScreen
+import com.privatno.trezor.ui.media.SlideshowScreen
 import com.privatno.trezor.ui.media.StorageCleanerScreen
 import com.privatno.trezor.ui.media.VideoPlayerScreen
 import com.privatno.trezor.ui.partners.PartnerDetailScreen
 import com.privatno.trezor.ui.partners.PartnersScreen
 import com.privatno.trezor.ui.settings.IntruderLogScreen
 import com.privatno.trezor.ui.settings.SettingsScreen
+import com.privatno.trezor.ui.sexting.ActiveSessionScreen
 import com.privatno.trezor.ui.sexting.SextingScreen
 import com.privatno.trezor.ui.theme.PrivatnoTrezorTheme
 import com.privatno.trezor.ui.theme.VaultColors
@@ -132,6 +138,7 @@ class MainActivity : FragmentActivity() {
                     }
 
                     is VaultSessionState.Locked -> {
+                        var fakeCrashBypassed by remember(state) { mutableStateOf(false) }
                         val bioReady = settings.biometricEnabled && isBiometricHardwareAvailable()
                         val tryPin: suspend (String) -> UnlockResult = { pin ->
                             val res = app.sessionManager.unlockWithPin(pin)
@@ -154,7 +161,13 @@ class MainActivity : FragmentActivity() {
                             }
                         }
 
-                        if (settings.stealthCalculatorEnabled) {
+                        if (settings.fakeCrashLockEnabled && !fakeCrashBypassed) {
+                            FakeCrashLockScreen(
+                                appName = settings.launcherIdentity.labelHr,
+                                onRevealUnlock = { fakeCrashBypassed = true },
+                                onCloseApp = { finishAffinity() }
+                            )
+                        } else if (settings.stealthCalculatorEnabled) {
                             CalculatorLockScreen(
                                 biometricAvailable = bioReady,
                                 onTryPin = tryPin,
@@ -343,7 +356,9 @@ private fun UnlockedVaultRoot(
                         onOpenVideo = { id -> navController.navigate("video/$id") },
                         onOpenSecretCamera = { navController.navigate("secret_camera") },
                         onOpenStorageCleaner = { navController.navigate("storage_cleaner") },
-                        onOpenCollage = { ids -> navController.navigate("collage/${ids.joinToString(",")}") }
+                        onOpenCollage = { ids -> navController.navigate("collage/${ids.joinToString(",")}") },
+                        onOpenSlideshow = { albId -> navController.navigate("slideshow/${albId ?: "_"}") },
+                        onOpenActiveSession = { navController.navigate("active_session") }
                     )
                 }
                 composable("tab_sexting") {
@@ -357,7 +372,10 @@ private fun UnlockedVaultRoot(
                 composable("tab_partners") {
                     PartnersScreen(
                         repository = app.repository,
-                        onOpenPartner = { id -> navController.navigate("partner/$id") }
+                        imageLoader = app.secureImageLoader,
+                        onOpenPartner = { id -> navController.navigate("partner/$id") },
+                        onOpenImage = { id -> navController.navigate("viewer/$id") },
+                        onOpenVideo = { id -> navController.navigate("video/$id") }
                     )
                 }
                 composable("tab_audio_links") {
@@ -377,6 +395,28 @@ private fun UnlockedVaultRoot(
                         repository = app.repository,
                         imageLoader = app.secureImageLoader,
                         onBack = { navController.popBackStack() }
+                    )
+                }
+                composable(
+                    route = "slideshow/{albumId}",
+                    arguments = listOf(navArgument("albumId") { type = NavType.StringType })
+                ) { entry ->
+                    val raw = entry.arguments?.getString("albumId")
+                    val albumId = if (raw.isNullOrBlank() || raw == "_") null else raw
+                    SlideshowScreen(
+                        albumId = albumId,
+                        repository = app.repository,
+                        imageLoader = app.secureImageLoader,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+                composable("active_session") {
+                    ActiveSessionScreen(
+                        repository = app.repository,
+                        imageLoader = app.secureImageLoader,
+                        onBack = { navController.popBackStack() },
+                        onOpenImage = { id -> navController.navigate("viewer/$id") },
+                        onOpenVideo = { id -> navController.navigate("video/$id") }
                     )
                 }
                 composable(

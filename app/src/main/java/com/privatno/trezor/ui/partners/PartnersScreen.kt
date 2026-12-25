@@ -1,6 +1,8 @@
 package com.privatno.trezor.ui.partners
 
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,7 +17,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -26,11 +30,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.EventNote
+import androidx.compose.material.icons.outlined.Handshake
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -67,11 +76,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import coil.compose.AsyncImage
+import com.privatno.trezor.data.ChatArchiveEntity
+import com.privatno.trezor.data.ChatArchiveParser
 import com.privatno.trezor.data.KinkEntryEntity
+import com.privatno.trezor.data.KinkMatchCodec
 import com.privatno.trezor.data.KinkOwners
 import com.privatno.trezor.data.KinkStatuses
 import com.privatno.trezor.data.MediaTypes
 import com.privatno.trezor.data.PartnerEntity
+import com.privatno.trezor.data.SessionLogEntity
 import com.privatno.trezor.data.VaultRepository
 import com.privatno.trezor.data.VaultV3Helpers
 import com.privatno.trezor.media.EncryptedMediaKey
@@ -99,23 +112,40 @@ private val presetKinkSuggestions = listOf(
 @Composable
 fun PartnersScreen(
     repository: VaultRepository,
-    onOpenPartner: (String) -> Unit
+    imageLoader: ImageLoader,
+    onOpenPartner: (String) -> Unit,
+    onOpenImage: (String) -> Unit,
+    onOpenVideo: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val partners by repository.observePartners().collectAsState(initial = emptyList())
     val myKinks by repository.observeKinksForOwner(KinkOwners.SELF).collectAsState(initial = emptyList())
+    val sessionLogs by repository.observeSessionLogs().collectAsState(initial = emptyList())
+    val allMedia by repository.observeVisualMedia().collectAsState(initial = emptyList())
 
-    var subTab by remember { mutableIntStateOf(0) } // 0 = Partneri, 1 = Moja Kink Matrica
+    var subTab by remember { mutableIntStateOf(0) } // 0 = Partneri, 1 = Moja Kink Matrica, 2 = Dnevnik (#16)
     var showAddPartnerDialog by remember { mutableStateOf(false) }
     var showAddKinkDialog by remember { mutableStateOf(false) }
     var showBoundaryCardDialog by remember { mutableStateOf(false) }
+    var showZeroLeakMatchDialog by remember { mutableStateOf(false) }
+    var editingSessionLog by remember { mutableStateOf<SessionLogEntity?>(null) }
+    var showSessionLogDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
+
+    val partnerMap = remember(partners) { partners.associateBy { it.id } }
+    val mediaMap = remember(allMedia) { allMedia.associateBy { it.id } }
 
     Scaffold(
         containerColor = VaultColors.BgPrimary,
         floatingActionButton = {
             FloatingActionButton(
-                onClick = { if (subTab == 0) showAddPartnerDialog = true else showAddKinkDialog = true },
+                onClick = {
+                    when (subTab) {
+                        0 -> showAddPartnerDialog = true
+                        1 -> showAddKinkDialog = true
+                        else -> { editingSessionLog = null; showSessionLogDialog = true }
+                    }
+                },
                 containerColor = VaultColors.AccentBright,
                 contentColor = VaultColors.BgPrimary
             ) {
@@ -129,11 +159,13 @@ fun PartnersScreen(
                 containerColor = VaultColors.Surface,
                 contentColor = VaultColors.AccentBright
             ) {
-                Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("Partneri (${partners.size})") })
-                Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("Moja Kink Matrica") })
+                Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("Partneri (${partners.size})", maxLines = 1) })
+                Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("Kink Matrica", maxLines = 1) })
+                Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("Dnevnik (${sessionLogs.size})", maxLines = 1) })
             }
 
-            if (subTab == 0) {
+            when (subTab) {
+                0 -> {
                 if (partners.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
@@ -183,48 +215,313 @@ fun PartnersScreen(
                         }
                     }
                 }
-            } else {
-                // Moja Kink Matrica (SELF) + #38 Kartica pravila / granica
-                Column(modifier = Modifier.fillMaxSize()) {
-                    if (myKinks.isNotEmpty()) {
-                        OutlinedButton(
-                            onClick = { showBoundaryCardDialog = true },
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                }
+                // Moja Kink Matrica (SELF) + #38 Kartica pravila + #19 Zero-Leak Match
+                1 -> {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (myKinks.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showBoundaryCardDialog = true },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Granice (#38)", maxLines = 1)
+                                }
+                                Button(
+                                    onClick = { showZeroLeakMatchDialog = true },
+                                    colors = ButtonDefaults.buttonColors(containerColor = VaultColors.AccentBright, contentColor = VaultColors.BgPrimary),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Outlined.Handshake, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Match kod (#19)", maxLines = 1)
+                                }
+                            }
+                        }
+                        KinkMatrixSection(
+                            ownerId = KinkOwners.SELF,
+                            entries = myKinks,
+                            onCycleStatus = { entry ->
+                                scope.launch {
+                                    repository.upsertKinkEntry(
+                                        entry.copy(status = nextKinkStatus(entry.status), updatedAt = System.currentTimeMillis())
+                                    )
+                                }
+                            },
+                            onQuickAddPreset = { cat, name ->
+                                scope.launch {
+                                    repository.upsertKinkEntry(
+                                        KinkEntryEntity(
+                                            id = UUID.randomUUID().toString(),
+                                            ownerId = KinkOwners.SELF,
+                                            kinkName = name,
+                                            category = cat,
+                                            status = KinkStatuses.YES,
+                                            updatedAt = System.currentTimeMillis()
+                                        )
+                                    )
+                                }
+                            },
+                            onDelete = { id -> scope.launch { repository.deleteKinkEntry(id) } }
+                        )
+                    }
+                }
+
+                // #16 Privatni Dnevnik susreta (Session Log)
+                else -> {
+                    if (sessionLogs.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                                Icon(Icons.Outlined.EventNote, contentDescription = null, tint = VaultColors.TextSecondary)
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "Bilježi privatne susrete, datume, ocjene (1–5★) i poveži fotke ili videe iz trezora.",
+                                    color = VaultColors.TextSecondary,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 86.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Outlined.Share, contentDescription = null)
-                            Spacer(Modifier.height(0.dp).padding(end = 6.dp))
-                            Text("Generiraj karticu pravila i granica (#38)")
+                            items(sessionLogs, key = { it.id }) { log ->
+                                val linkedPartner = log.partnerId?.let { partnerMap[it]?.name }
+                                val linkedMedia = log.linkedMediaIds().mapNotNull { mediaMap[it] }
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = VaultColors.Surface),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(log.title, style = MaterialTheme.typography.titleMedium, color = VaultColors.TextPrimary)
+                                                Text(
+                                                    buildString {
+                                                        append(formatDateTime(log.dateMs).substringBefore(" "))
+                                                        if (!linkedPartner.isNullOrBlank()) append(" • $linkedPartner")
+                                                        append(" • ${"★".repeat(log.rating.coerceIn(1, 5))}")
+                                                    },
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = VaultColors.AccentBright
+                                                )
+                                            }
+                                            IconButton(onClick = { editingSessionLog = log; showSessionLogDialog = true }) {
+                                                Icon(Icons.Outlined.Edit, contentDescription = "Uredi", tint = VaultColors.TextSecondary)
+                                            }
+                                            IconButton(onClick = { scope.launch { repository.deleteSessionLog(log.id) } }) {
+                                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Obriši", tint = VaultColors.Danger)
+                                            }
+                                        }
+                                        if (log.notes.isNotBlank()) {
+                                            Text(log.notes, style = MaterialTheme.typography.bodyMedium, color = VaultColors.TextPrimary)
+                                        }
+                                        if (linkedMedia.isNotEmpty()) {
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                items(linkedMedia, key = { "${log.id}_${it.id}" }) { m ->
+                                                    AsyncImage(
+                                                        model = EncryptedMediaKey(m.encryptedThumbName ?: m.encryptedFileName),
+                                                        imageLoader = imageLoader,
+                                                        contentDescription = m.title,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier
+                                                            .size(64.dp)
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .clickable {
+                                                                if (m.type == MediaTypes.VIDEO) onOpenVideo(m.id) else onOpenImage(m.id)
+                                                            }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
-                    KinkMatrixSection(
-                        ownerId = KinkOwners.SELF,
-                        entries = myKinks,
-                        onCycleStatus = { entry ->
-                            scope.launch {
-                                repository.upsertKinkEntry(
-                                    entry.copy(status = nextKinkStatus(entry.status), updatedAt = System.currentTimeMillis())
-                                )
-                            }
-                        },
-                        onQuickAddPreset = { cat, name ->
-                            scope.launch {
-                                repository.upsertKinkEntry(
-                                    KinkEntryEntity(
-                                        id = UUID.randomUUID().toString(),
-                                        ownerId = KinkOwners.SELF,
-                                        kinkName = name,
-                                        category = cat,
-                                        status = KinkStatuses.YES,
-                                        updatedAt = System.currentTimeMillis()
-                                    )
-                                )
-                            }
-                        },
-                        onDelete = { id -> scope.launch { repository.deleteKinkEntry(id) } }
-                    )
                 }
             }
         }
+    }
+
+    // #19 Zero-Leak Kink Match dijalog
+    if (showZeroLeakMatchDialog) {
+        val myCode = remember(myKinks) { KinkMatchCodec.exportYesCode(myKinks) }
+        var partnerCodeInput by remember { mutableStateOf("") }
+        var matchResults by remember { mutableStateOf<List<String>?>(null) }
+        var matchError by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = { showZeroLeakMatchDialog = false },
+            containerColor = VaultColors.Surface,
+            title = { Text("Zero-Leak Kink Match (#19)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Tvoj kod sadrži samo SHA-256 otiske tvojih 'DA' stavki. Partner nikad ne može vidjeti ono što mu se ne poklapa s njegovim 'DA' popisom!",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = VaultColors.TextSecondary
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            copySensitiveToClipboard(context, "Kink Match kod", myCode, repository.sessionManager.settings.value.clipboardAutoWipeSeconds)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Kopiraj moj BKM-MATCH1 kod")
+                    }
+                    OutlinedTextField(
+                        value = partnerCodeInput,
+                        onValueChange = { partnerCodeInput = it; matchError = null },
+                        label = { Text("Zalijepi partnerov BKM-MATCH1 kod") },
+                        minLines = 2,
+                        maxLines = 4
+                    )
+                    Button(
+                        onClick = {
+                            val res = KinkMatchCodec.findMutualMatches(myKinks, partnerCodeInput)
+                            if (res == null) {
+                                matchResults = null
+                                matchError = "Neispravan format koda (mora počinjati s BKM-MATCH1:)."
+                            } else {
+                                matchError = null
+                                matchResults = res
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = VaultColors.AccentBright, contentColor = VaultColors.BgPrimary),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Usporedi poklapanja") }
+
+                    matchError?.let { Text(it, color = VaultColors.Danger, style = MaterialTheme.typography.labelMedium) }
+                    matchResults?.let { matches ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(VaultColors.SurfaceElevated)
+                                .padding(10.dp)
+                        ) {
+                            Text(
+                                text = if (matches.isEmpty()) "Nema zajedničkih 'DA' poklapanja za ovaj kod."
+                                else "✓ Zajednički 'DA' (${matches.size}):\n${matches.joinToString("\n• ", prefix = "• ")}",
+                                color = if (matches.isEmpty()) VaultColors.TextSecondary else VaultColors.Success,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showZeroLeakMatchDialog = false }) { Text("Zatvori") } }
+        )
+    }
+
+    // #16 Dijalog za dodavanje / uređivanje zapisa u Dnevniku susreta
+    if (showSessionLogDialog) {
+        val existing = editingSessionLog
+        var title by remember(existing) { mutableStateOf(existing?.title ?: "") }
+        var notes by remember(existing) { mutableStateOf(existing?.notes ?: "") }
+        var rating by remember(existing) { mutableIntStateOf(existing?.rating ?: 5) }
+        var partnerId by remember(existing) { mutableStateOf(existing?.partnerId) }
+        var linkedMediaIds by remember(existing) { mutableStateOf(existing?.linkedMediaIds() ?: emptyList()) }
+
+        AlertDialog(
+            onDismissRequest = { showSessionLogDialog = false },
+            containerColor = VaultColors.Surface,
+            title = { Text(if (existing == null) "Novi zapis susreta" else "Uredi susret") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Naslov (npr. Vikend noć)") }, singleLine = true)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Ocjena:", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)
+                        (1..5).forEach { r ->
+                            IconButton(onClick = { rating = r }, modifier = Modifier.size(32.dp)) {
+                                Icon(
+                                    Icons.Outlined.Star,
+                                    contentDescription = "$r zvjezdica",
+                                    tint = if (r <= rating) VaultColors.Warning else VaultColors.TextSecondary
+                                )
+                            }
+                        }
+                    }
+                    if (partners.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item {
+                                FilterChip(selected = partnerId == null, onClick = { partnerId = null }, label = { Text("Solo / Bez") })
+                            }
+                            items(partners, key = { it.id }) { p ->
+                                FilterChip(selected = partnerId == p.id, onClick = { partnerId = p.id }, label = { Text(p.name) })
+                            }
+                        }
+                    }
+                    OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Dojmovi i bilješke") }, minLines = 3)
+                    if (allMedia.isNotEmpty()) {
+                        Text("Poveži medije (${linkedMediaIds.size}):", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(allMedia.take(25), key = { it.id }) { m ->
+                                val picked = m.id in linkedMediaIds
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (picked) VaultColors.AccentBright else VaultColors.SurfaceElevated)
+                                        .clickable {
+                                            linkedMediaIds = if (picked) linkedMediaIds - m.id else linkedMediaIds + m.id
+                                        }
+                                        .padding(if (picked) 2.5.dp else 0.dp)
+                                ) {
+                                    AsyncImage(
+                                        model = EncryptedMediaKey(m.encryptedThumbName ?: m.encryptedFileName),
+                                        imageLoader = imageLoader,
+                                        contentDescription = m.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(6.dp))
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (title.isNotBlank()) {
+                            val now = System.currentTimeMillis()
+                            scope.launch {
+                                repository.upsertSessionLog(
+                                    SessionLogEntity(
+                                        id = existing?.id ?: UUID.randomUUID().toString(),
+                                        partnerId = partnerId,
+                                        title = title.trim(),
+                                        dateMs = existing?.dateMs ?: now,
+                                        rating = rating,
+                                        notes = notes.trim(),
+                                        linkedMediaIdsCsv = linkedMediaIds.joinToString(","),
+                                        createdAt = existing?.createdAt ?: now
+                                    )
+                                )
+                            }
+                            showSessionLogDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = VaultColors.AccentBright, contentColor = VaultColors.BgPrimary)
+                ) { Text("Spremi") }
+            },
+            dismissButton = { TextButton(onClick = { showSessionLogDialog = false }) { Text("Odustani") } }
+        )
     }
 
     // #38 Dijalog za karticu pravila i granica
@@ -319,11 +616,26 @@ fun PartnerDetailScreen(
     val allMedia by repository.observeVisualMedia().collectAsState(initial = emptyList())
     val myKinks by repository.observeKinksForOwner(KinkOwners.SELF).collectAsState(initial = emptyList())
     val partnerKinks by repository.observeKinksForOwner(partnerId).collectAsState(initial = emptyList())
+    val chatArchives by repository.observeChatArchivesForPartner(partnerId).collectAsState(initial = emptyList())
 
-    var detailTab by remember { mutableIntStateOf(0) } // 0 = Poslano, 1 = Kink Matrica & Poklapanja
+    var detailTab by remember { mutableIntStateOf(0) } // 0 = Poslano, 1 = Kink Matrica, 2 = Razgovori (#54)
     var showEditDialog by remember { mutableStateOf(false) }
     var showAddKinkDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var viewingChat by remember { mutableStateOf<ChatArchiveEntity?>(null) }
+    var chatImportStatus by remember { mutableStateOf<String?>(null) }
+
+    val importChatLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val res = repository.importChatArchiveFromUri(partnerId, uri)
+                chatImportStatus = res.fold(
+                    onSuccess = { "Uvezeno ${it.messageCount} poruka u enkriptiranu arhivu!" },
+                    onFailure = { "Greška uvoza: ${it.message}" }
+                )
+            }
+        }
+    }
 
     val p = partner
     if (p == null) {
@@ -406,11 +718,13 @@ fun PartnerDetailScreen(
             contentColor = VaultColors.AccentBright,
             modifier = Modifier.padding(top = 6.dp)
         ) {
-            Tab(selected = detailTab == 0, onClick = { detailTab = 0 }, text = { Text("Poslano (${shareLogs.size})") })
-            Tab(selected = detailTab == 1, onClick = { detailTab = 1 }, text = { Text("Kink Matrica (${partnerKinks.size})") })
+            Tab(selected = detailTab == 0, onClick = { detailTab = 0 }, text = { Text("Poslano (${shareLogs.size})", maxLines = 1) })
+            Tab(selected = detailTab == 1, onClick = { detailTab = 1 }, text = { Text("Kinks (${partnerKinks.size})", maxLines = 1) })
+            Tab(selected = detailTab == 2, onClick = { detailTab = 2 }, text = { Text("Chat (${chatArchives.size})", maxLines = 1) })
         }
 
-        if (detailTab == 0) {
+        when (detailTab) {
+            0 -> {
             if (shareLogs.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("Još nema zabilježenih slanja za ovog partnera.", color = VaultColors.TextSecondary)
@@ -461,8 +775,9 @@ fun PartnerDetailScreen(
                     }
                 }
             }
-        } else {
-            Column(modifier = Modifier.fillMaxSize()) {
+        }
+            1 -> {
+                Column(modifier = Modifier.fillMaxSize()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -497,7 +812,100 @@ fun PartnerDetailScreen(
                     onDelete = { id -> scope.launch { repository.deleteKinkEntry(id) } }
                 )
             }
+            }
+            // #54 Arhiva uvezenih WhatsApp / Telegram .txt sexting razgovora
+            else -> {
+                Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = { importChatLauncher.launch(arrayOf("text/plain", "*/*")) },
+                        colors = ButtonDefaults.buttonColors(containerColor = VaultColors.AccentBright, contentColor = VaultColors.BgPrimary),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Uvezi .txt razgovor (WhatsApp / Telegram)")
+                    }
+                    chatImportStatus?.let {
+                        Text(it, color = VaultColors.AccentBright, style = MaterialTheme.typography.labelMedium)
+                    }
+                    if (chatArchives.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                "Uvezi izvezeni .txt chat razgovor i čitaj ga u enkriptiranim oblačićima bez traga u WhatsAppu.",
+                                color = VaultColors.TextSecondary,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(chatArchives, key = { it.id }) { arch ->
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = VaultColors.Surface),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth().clickable { viewingChat = arch }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = null, tint = VaultColors.AccentBright)
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(arch.title, style = MaterialTheme.typography.titleMedium, color = VaultColors.TextPrimary)
+                                            Text("${arch.messageCount} poruka • ${formatDateTime(arch.importedAt)}", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)
+                                        }
+                                        IconButton(onClick = { scope.launch { repository.deleteChatArchive(arch.id) } }) {
+                                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Obriši", tint = VaultColors.Danger)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    // #54 Preglednik chat oblačića za uvezeni razgovor
+    viewingChat?.let { arch ->
+        val msgs = remember(arch.id) { ChatArchiveParser.fromJson(arch.messagesJson) }
+        val firstSender = msgs.firstOrNull()?.sender
+        AlertDialog(
+            onDismissRequest = { viewingChat = null },
+            containerColor = VaultColors.BgPrimary,
+            title = { Text("${arch.title} (${msgs.size})") },
+            text = {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().height(400.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(msgs) { m ->
+                        val alignEnd = firstSender != null && m.sender != firstSender
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.86f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (alignEnd) VaultColors.SurfaceElevated else VaultColors.Surface)
+                                    .padding(10.dp)
+                            ) {
+                                Text(
+                                    text = if (m.timestamp.isNotBlank()) "${m.sender} • ${m.timestamp}" else m.sender,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (alignEnd) VaultColors.AccentBright else VaultColors.Warning
+                                )
+                                Text(m.text, style = MaterialTheme.typography.bodyMedium, color = VaultColors.TextPrimary)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { viewingChat = null }) { Text("Zatvori") } }
+        )
     }
 
     if (showEditDialog) {

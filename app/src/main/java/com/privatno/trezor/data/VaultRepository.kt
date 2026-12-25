@@ -107,6 +107,11 @@ class VaultRepository(
     fun observeCustomPrompts(): Flow<List<CustomPromptEntity>> = db?.customPromptDao()?.observeAll() ?: emptyFlow()
     fun observeSmartPlaylists(): Flow<List<SmartPlaylistEntity>> = db?.smartPlaylistDao()?.observeAll() ?: emptyFlow()
     fun observeAdultAccounts(): Flow<List<AdultAccountEntity>> = db?.adultAccountDao()?.observeAll() ?: emptyFlow()
+    // v4.0 Flows
+    fun observeSessionLogs(): Flow<List<SessionLogEntity>> = db?.sessionLogDao()?.observeAll() ?: emptyFlow()
+    fun observeWishlist(): Flow<List<WishlistItemEntity>> = db?.wishlistDao()?.observeAll() ?: emptyFlow()
+    fun observeChatArchivesForPartner(partnerId: String): Flow<List<ChatArchiveEntity>> =
+        db?.chatArchiveDao()?.observeForPartner(partnerId) ?: emptyFlow()
 
     // --- File & External SD / USB-C OTG helpers (#49) ---
     fun resolveEncryptedFile(fileName: String): File = File(sessionManager.getMediaDir(), fileName)
@@ -357,7 +362,8 @@ class VaultRepository(
                 durationMs = meta.durationMs,
                 width = meta.width,
                 height = meta.height,
-                encryptedThumbName = meta.thumbFileName
+                encryptedThumbName = meta.thumbFileName,
+                dHash = meta.dHash
             )
             requireDb().mediaDao().insert(finalEntity)
             ImportResult.Imported(finalEntity)
@@ -489,7 +495,7 @@ class VaultRepository(
             val meta = extractMetadataAndEncryptThumb(draft, prefix)
             val entity = draft.copy(
                 durationMs = meta.durationMs, width = meta.width, height = meta.height,
-                encryptedThumbName = meta.thumbFileName
+                encryptedThumbName = meta.thumbFileName, dHash = meta.dHash
             )
             requireDb().mediaDao().insert(entity)
             ImportResult.Imported(entity)
@@ -533,7 +539,7 @@ class VaultRepository(
             val meta = extractMetadataAndEncryptThumb(draft, prefix)
             val entity = draft.copy(
                 durationMs = meta.durationMs, width = meta.width, height = meta.height,
-                encryptedThumbName = meta.thumbFileName
+                encryptedThumbName = meta.thumbFileName, dHash = meta.dHash
             )
             requireDb().mediaDao().insert(entity)
             ImportResult.Imported(entity)
@@ -647,6 +653,38 @@ class VaultRepository(
         requireDb().mediaDao().getRandomVideo()
     }
 
+    suspend fun getLastWatchedVideo(): MediaItemEntity? = withContext(Dispatchers.IO) {
+        requireDb().mediaDao().getLastWatchedVideo()
+    }
+
+    /**
+     * #53 Računa 64-bit dHash za slike koje ga još nemaju (npr. uvezene prije v4.0) za detekciju sličnih fotki.
+     */
+    suspend fun ensureDHashesForAllImages(): Int = withContext(Dispatchers.IO) {
+        val dao = requireDb().mediaDao()
+        val missing = dao.getAllSnapshot().filter {
+            (it.type == MediaTypes.IMAGE || it.type == MediaTypes.GIF) && it.dHash == 0L
+        }
+        var computed = 0
+        for (item in missing) {
+            runCatching {
+                val srcName = item.encryptedThumbName ?: item.encryptedFileName
+                val bytes = if (item.encryptedThumbName != null) decryptFileToBytes(srcName) else decryptMediaToBytes(item)
+                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                VaultCrypto.wipe(bytes)
+                if (bmp != null) {
+                    val h = PerceptualHash.computeDHash64(bmp)
+                    bmp.recycle()
+                    if (h != 0L) {
+                        dao.updateDHash(item.id, h)
+                        computed++
+                    }
+                }
+            }
+        }
+        computed
+    }
+
     // --- Video Bookmarks ---
     suspend fun addVideoBookmark(mediaItemId: String, positionMs: Long, label: String) = withContext(Dispatchers.IO) {
         requireDb().videoBookmarkDao().insert(
@@ -676,6 +714,60 @@ class VaultRepository(
         val all = requireDb().mediaDao().getAllSnapshot()
         all.filter { it.albumId == albumId }.forEach { requireDb().mediaDao().updateAlbum(it.id, null) }
         requireDb().albumDao().deleteById(albumId)
+    }
+
+    suspend fun setAlbumLocked(albumId: String, locked: Boolean) = withContext(Dispatchers.IO) {
+        requireDb().albumDao().updateLocked(albumId, locked)
+    }
+
+    suspend fun setAlbumHidden(albumId: String, hidden: Boolean) = withContext(Dispatchers.IO) {
+        requireDb().albumDao().updateHidden(albumId, hidden)
+    }
+
+    // --- v4.0 Dnevnik susreta (#16), Lista želja (#17), Chat Arhiva (#54) ---
+    suspend fun upsertSessionLog(log: SessionLogEntity) = withContext(Dispatchers.IO) {
+        requireDb().sessionLogDao().upsert(log)
+    }
+
+    suspend fun deleteSessionLog(id: String) = withContext(Dispatchers.IO) {
+        requireDb().sessionLogDao().deleteById(id)
+    }
+
+    suspend fun upsertWishlistItem(item: WishlistItemEntity) = withContext(Dispatchers.IO) {
+        requireDb().wishlistDao().upsert(item)
+    }
+
+    suspend fun toggleWishlistPurchased(item: WishlistItemEntity) = withContext(Dispatchers.IO) {
+        requireDb().wishlistDao().updatePurchased(item.id, !item.purchased)
+    }
+
+    suspend fun deleteWishlistItem(id: String) = withContext(Dispatchers.IO) {
+        requireDb().wishlistDao().deleteById(id)
+    }
+
+    suspend fun importChatArchiveFromUri(partnerId: String, uri: Uri): Result<ChatArchiveEntity> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+                    ?: error("Nije moguće pročitati .txt datoteku")
+                val title = queryDisplayName(uri)?.substringBeforeLast('.')?.ifBlank { "Razgovor" } ?: "Razgovor"
+                val parsed = ChatArchiveParser.parseText(raw)
+                require(parsed.isNotEmpty()) { "Datoteka ne sadrži poruke" }
+                val entity = ChatArchiveEntity(
+                    id = UUID.randomUUID().toString(),
+                    partnerId = partnerId,
+                    title = title,
+                    messagesJson = ChatArchiveParser.toJson(parsed),
+                    messageCount = parsed.size,
+                    importedAt = System.currentTimeMillis()
+                )
+                requireDb().chatArchiveDao().insert(entity)
+                entity
+            }
+        }
+
+    suspend fun deleteChatArchive(id: String) = withContext(Dispatchers.IO) {
+        requireDb().chatArchiveDao().deleteById(id)
     }
 
     // --- Smart Playlists (#24) ---
@@ -830,13 +922,19 @@ class VaultRepository(
         )
     }
 
-    // --- Encrypted Backup (.mvault) v3 ---
-    suspend fun exportEncryptedBackup(destinationUri: Uri, backupPassword: String): Result<Int> =
+    // --- Encrypted Backup (.mvault) v4 + Inkrementalni način (#42) ---
+    suspend fun exportEncryptedBackup(
+        destinationUri: Uri,
+        backupPassword: String,
+        incrementalOnly: Boolean = false
+    ): Result<Int> =
         withContext(Dispatchers.IO) {
             runCatching {
+                val sinceMs = if (incrementalOnly) sessionManager.settings.value.lastBackupTimestampMs else 0L
                 val database = requireDb()
                 val albums = database.albumDao().getAllSnapshot()
-                val media = database.mediaDao().getAllSnapshot()
+                val allMedia = database.mediaDao().getAllSnapshot()
+                val mediaToExport = if (sinceMs > 0L) allMedia.filter { it.createdAt >= sinceMs } else allMedia
                 val videoBookmarks = database.videoBookmarkDao().getAllSnapshot()
                 val sexting = database.sextingNoteDao().getAllSnapshot()
                 val partners = database.partnerDao().getAllSnapshot()
@@ -849,10 +947,14 @@ class VaultRepository(
                 val prompts = database.customPromptDao().getAllSnapshot()
                 val smartPlaylists = database.smartPlaylistDao().getAllSnapshot()
                 val adultAccounts = database.adultAccountDao().getAllSnapshot()
+                val sessionLogs = database.sessionLogDao().getAllSnapshot()
+                val wishlistItems = database.wishlistDao().getAllSnapshot()
+                val chatArchives = database.chatArchiveDao().getAllSnapshot()
 
                 val manifestBytes = VaultBackupSerializer.buildManifestJson(
-                    albums, media, videoBookmarks, sexting, partners, shareLogs, bookmarks,
-                    sets, steps, setLogs, kinks, prompts, smartPlaylists, adultAccounts
+                    albums, mediaToExport, videoBookmarks, sexting, partners, shareLogs, bookmarks,
+                    sets, steps, setLogs, kinks, prompts, smartPlaylists, adultAccounts,
+                    sessionLogs, wishlistItems, chatArchives
                 ).toByteArray(Charsets.UTF_8)
 
                 val entries = mutableListOf<BackupCryptoCodec.ArchiveEntry>()
@@ -863,7 +965,7 @@ class VaultRepository(
                 )
 
                 val addedNames = hashSetOf<String>()
-                for (m in media) {
+                for (m in mediaToExport) {
                     if (addedNames.add(m.encryptedFileName)) {
                         if (m.isExternal()) {
                             if (isExternalItemAccessible(m)) {
@@ -910,7 +1012,8 @@ class VaultRepository(
                     BackupCryptoCodec.writeEncryptedBackup(backupPassword.toCharArray(), entries, os)
                 } ?: error("Nije moguće otvoriti odredišnu datoteku")
 
-                media.size + sexting.size + partners.size + bookmarks.size + sets.size + kinks.size + adultAccounts.size
+                sessionManager.updateSettings { it.copy(lastBackupTimestampMs = System.currentTimeMillis()) }
+                mediaToExport.size + sexting.size + partners.size + bookmarks.size + sets.size + kinks.size + adultAccounts.size + sessionLogs.size + wishlistItems.size
             }
         }
 
@@ -962,7 +1065,9 @@ class VaultRepository(
                 root.optJSONArray("albums")?.let { arr ->
                     for (i in 0 until arr.length()) {
                         val o = arr.getJSONObject(i)
-                        database.albumDao().insert(AlbumEntity(o.getString("id"), o.getString("name"), o.getLong("createdAt")))
+                        database.albumDao().insert(
+                            AlbumEntity(o.getString("id"), o.getString("name"), o.getLong("createdAt"), o.optBoolean("isLocked", false), o.optBoolean("isHidden", false))
+                        )
                     }
                 }
                 root.optJSONArray("media")?.let { arr ->
@@ -980,7 +1085,7 @@ class VaultRepository(
                                 encryptedFileName = o.getString("encryptedFileName"),
                                 encryptedThumbName = if (o.isNull("encryptedThumbName")) null else o.getString("encryptedThumbName"),
                                 createdAt = o.getLong("createdAt"), notes = o.optString("notes", ""),
-                                rating = o.optInt("rating", 0)
+                                rating = o.optInt("rating", 0), dHash = o.optLong("dHash", 0L)
                             )
                         )
                         totalRecords++
@@ -1003,7 +1108,8 @@ class VaultRepository(
                             SextingNoteEntity(
                                 o.getString("id"), o.getString("category"), o.getString("title"), o.getString("content"),
                                 o.optString("tagsCsv", ""), o.optBoolean("isFavorite", false),
-                                o.getLong("createdAt"), o.optLong("updatedAt", o.getLong("createdAt"))
+                                o.getLong("createdAt"), o.optLong("updatedAt", o.getLong("createdAt")),
+                                o.optString("attachedMediaIdsCsv", "")
                             )
                         )
                         totalRecords++
@@ -1120,6 +1226,44 @@ class VaultRepository(
                         totalRecords++
                     }
                 }
+                root.optJSONArray("sessionLogs")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        database.sessionLogDao().upsert(
+                            SessionLogEntity(
+                                o.getString("id"), if (o.isNull("partnerId")) null else o.getString("partnerId"),
+                                o.getString("title"), o.getLong("dateMs"), o.optInt("rating", 5),
+                                o.optString("notes", ""), o.optString("linkedMediaIdsCsv", ""), o.getLong("createdAt")
+                            )
+                        )
+                        totalRecords++
+                    }
+                }
+                root.optJSONArray("wishlistItems")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        database.wishlistDao().upsert(
+                            WishlistItemEntity(
+                                o.getString("id"), o.getString("title"), o.optString("category", "Igračke"),
+                                o.optString("price", ""), o.optString("sizeInfo", ""), o.optString("url", ""),
+                                o.optString("partnerName", ""), o.optBoolean("purchased", false),
+                                o.optString("notes", ""), o.getLong("createdAt")
+                            )
+                        )
+                        totalRecords++
+                    }
+                }
+                root.optJSONArray("chatArchives")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        runCatching {
+                            database.chatArchiveDao().insert(
+                                ChatArchiveEntity(o.getString("id"), o.getString("partnerId"), o.getString("title"), o.getString("messagesJson"), o.optInt("messageCount", 0), o.getLong("importedAt"))
+                            )
+                            totalRecords++
+                        }
+                    }
+                }
 
                 totalRecords
             }
@@ -1130,7 +1274,8 @@ class VaultRepository(
         val width: Int = 0,
         val height: Int = 0,
         val durationMs: Long = 0L,
-        val thumbFileName: String? = null
+        val thumbFileName: String? = null,
+        val dHash: Long = 0L
     )
 
     private fun extractMetadataAndEncryptThumb(
@@ -1151,7 +1296,9 @@ class VaultRepository(
                     val bmp = BitmapFactory.decodeByteArray(plainBytes, 0, plainBytes.size, decodeOpts)
                     VaultCrypto.wipe(plainBytes)
 
+                    var computedDHash = 0L
                     val thumbName = if (bmp != null) {
+                        computedDHash = runCatching { PerceptualHash.computeDHash64(bmp) }.getOrDefault(0L)
                         val thumbJpeg = bitmapToThumbJpeg(bmp)
                         bmp.recycle()
                         val tName = "${subFolderPrefix}t_${item.id}.enc"
@@ -1163,7 +1310,7 @@ class VaultRepository(
                             VaultCrypto.wipe(tKey)
                         }
                     } else null
-                    ExtractedMeta(width = w, height = h, thumbFileName = thumbName)
+                    ExtractedMeta(width = w, height = h, thumbFileName = thumbName, dHash = computedDHash)
                 }.getOrDefault(ExtractedMeta())
             }
 

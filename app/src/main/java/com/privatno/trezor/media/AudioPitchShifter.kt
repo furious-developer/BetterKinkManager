@@ -96,6 +96,46 @@ object AudioPitchDsp {
         }
         return output
     }
+
+    /**
+     * #56 ASMR / Intimate Voice filter:
+     * Blagi noise-gate za pozadinski šum + niskopropusni topli EQ (smanjuje oštre sibilante)
+     * + blaga kompresija za topao, intiman glas pri šaptu.
+     */
+    fun applyIntimateAsmrFilter(
+        input: ShortArray,
+        sampleRate: Int = 44100,
+        channels: Int = 1
+    ): ShortArray {
+        if (input.isEmpty()) return input.copyOf()
+        val ch = channels.coerceAtLeast(1)
+        val out = ShortArray(input.size)
+        // Jednopolni RC low-pass ~4.2 kHz za mekoću + lagani bass boost
+        val rc = 1.0 / (2.0 * PI * 4200.0)
+        val dt = 1.0 / sampleRate.coerceAtLeast(8000)
+        val alpha = (dt / (rc + dt)).toFloat()
+        val prev = FloatArray(ch)
+        val gateThreshold = 340f
+
+        for (i in input.indices step ch) {
+            for (c in 0 until ch) {
+                if (i + c >= input.size) break
+                val raw = input[i + c].toFloat()
+                // Soft noise gate
+                val absVal = kotlin.math.abs(raw)
+                val gated = if (absVal < gateThreshold) raw * (absVal / gateThreshold) * 0.45f else raw
+                // Warm low-pass blend
+                val lp = prev[c] + alpha * (gated - prev[c])
+                prev[c] = lp
+                val warm = lp * 0.72f + gated * 0.35f
+                // Soft limiter / warm boost
+                val norm = (warm / 32768f) * 1.18f
+                val compressed = kotlin.math.tanh(norm.toDouble()).toFloat() * 31500f
+                out[i + c] = compressed.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            }
+        }
+        return out
+    }
 }
 
 /**
@@ -110,14 +150,18 @@ object AudioPitchShifter {
         repository: VaultRepository,
         sourceItem: MediaItemEntity,
         semitones: Float,
-        title: String
+        title: String,
+        applyAsmrWarmth: Boolean = false
     ): ImportResult = withContext(Dispatchers.IO) {
         val decoded = decodeEncryptedAudioToPcm(repository, sourceItem)
             ?: return@withContext ImportResult.Failed("Nije moguće dekodirati ovaj audio format.")
 
-        val shifted = AudioPitchDsp.pitchShiftPcm16(decoded.samples, decoded.channels, semitones)
+        var processed = AudioPitchDsp.pitchShiftPcm16(decoded.samples, decoded.channels, semitones)
+        if (applyAsmrWarmth) {
+            processed = AudioPitchDsp.applyIntimateAsmrFilter(processed, decoded.sampleRate, decoded.channels)
+        }
         val tmpWav = File(SafeShareCleaner.audioTempDir(context), "mod_${UUID.randomUUID()}.wav")
-        writeWavFile(tmpWav, shifted, decoded.sampleRate, decoded.channels)
+        writeWavFile(tmpWav, processed, decoded.sampleRate, decoded.channels)
 
         repository.importTempFileAndDelete(
             tempFile = tmpWav,

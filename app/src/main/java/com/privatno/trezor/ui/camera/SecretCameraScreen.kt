@@ -40,6 +40,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material.icons.outlined.Brightness2
 import androidx.compose.material.icons.outlined.BurstMode
 import androidx.compose.material.icons.outlined.Cameraswitch
 import androidx.compose.material.icons.outlined.FlashAuto
@@ -154,6 +157,7 @@ fun SecretCameraScreen(
     var countdownRemaining by remember { mutableIntStateOf(0) }
 
     var isRecording by remember { mutableStateOf(false) }
+    var blackoutMode by remember { mutableStateOf(false) } // #29 Black-Screen Stealth snimanje
     var recordingMs by remember { mutableLongStateOf(0L) }
     var capturedCount by remember { mutableIntStateOf(0) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
@@ -414,7 +418,12 @@ fun SecretCameraScreen(
                     }
                 }
             } else {
-                Spacer(Modifier.size(48.dp))
+                IconButton(
+                    onClick = { blackoutMode = true },
+                    modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                ) {
+                    Icon(Icons.Outlined.Brightness2, contentDescription = "Crni ekran (#29)", tint = VaultColors.AccentBright)
+                }
             }
         }
 
@@ -475,6 +484,18 @@ fun SecretCameraScreen(
                     modifier = Modifier.size(48.dp).clip(CircleShape).background(VaultColors.SurfaceElevated)
                 ) { Icon(Icons.Outlined.Cameraswitch, contentDescription = "Okreni kameru", tint = Color.White) }
             }
+        }
+
+        // #29 Black-Screen Stealth overlay (izgleda kao ugašen mobitel dok snima — dvostruki dodir izlazi)
+        if (blackoutMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .pointerInput(Unit) {
+                        detectTapGestures(onDoubleTap = { blackoutMode = false })
+                    }
+            )
         }
     }
 }

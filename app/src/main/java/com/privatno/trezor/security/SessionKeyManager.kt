@@ -56,7 +56,13 @@ data class VaultSettingsData(
     val muteStartVideos: Boolean = false,
     val secureShredEnabled: Boolean = true,
     val externalStorageTreeUri: String? = null,
-    val importVideosToExternal: Boolean = false
+    val importVideosToExternal: Boolean = false,
+    // v4.0 postavke
+    val fakeCrashLockEnabled: Boolean = false,
+    val travelModeEnabled: Boolean = false,
+    val videoSeekStepSeconds: Int = 10,
+    val videoJumpToAction: Boolean = false,
+    val lastBackupTimestampMs: Long = 0L
 )
 
 /**
@@ -462,6 +468,11 @@ class SessionKeyManager(private val context: Context) {
             json.remove("externalStorageTreeUri")
         }
         json.put("importVideosToExternal", updated.importVideosToExternal)
+        json.put("fakeCrashLockEnabled", updated.fakeCrashLockEnabled)
+        json.put("travelModeEnabled", updated.travelModeEnabled)
+        json.put("videoSeekStepSeconds", updated.videoSeekStepSeconds)
+        json.put("videoJumpToAction", updated.videoJumpToAction)
+        json.put("lastBackupTimestampMs", updated.lastBackupTimestampMs)
         writeMetaAtomic(json)
         _settings.value = loadSettingsInternal()
     }
@@ -531,7 +542,12 @@ class SessionKeyManager(private val context: Context) {
                 muteStartVideos = json.optBoolean("muteStartVideos", false),
                 secureShredEnabled = json.optBoolean("secureShredEnabled", true),
                 externalStorageTreeUri = json.optString("externalStorageTreeUri", "").takeIf { it.isNotBlank() },
-                importVideosToExternal = json.optBoolean("importVideosToExternal", false)
+                importVideosToExternal = json.optBoolean("importVideosToExternal", false),
+                fakeCrashLockEnabled = json.optBoolean("fakeCrashLockEnabled", false),
+                travelModeEnabled = json.optBoolean("travelModeEnabled", false),
+                videoSeekStepSeconds = json.optInt("videoSeekStepSeconds", 10),
+                videoJumpToAction = json.optBoolean("videoJumpToAction", false),
+                lastBackupTimestampMs = json.optLong("lastBackupTimestampMs", 0L)
             )
         }.getOrDefault(VaultSettingsData())
     }

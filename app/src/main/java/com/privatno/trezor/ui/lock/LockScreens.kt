@@ -397,3 +397,68 @@ fun PinLockScreen(
         }
     }
 }
+
+/**
+ * #12 Fake Crash maska:
+ * Prikazuje realističnu sistemsku grešku "Aplikacija je prestala raditi".
+ * Običan dodir na 'Zatvori' ili 'U redu' gasi aplikaciju, a DUGI PRITISAK na 'U redu' otvara PIN/biometriju!
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun FakeCrashLockScreen(
+    appName: String = "Kalkulator",
+    onRevealUnlock: () -> Unit,
+    onCloseApp: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0A0A0C)),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.86f)
+                .clip(RoundedCornerShape(20.dp))
+                .background(VaultColors.Surface)
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "$appName se stalno zaustavlja",
+                style = MaterialTheme.typography.titleLarge,
+                color = VaultColors.TextPrimary
+            )
+            Text(
+                text = "Aplikacija je neočekivano prestala raditi zbog interne pogreške sustava.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = VaultColors.TextSecondary
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .combinedClickable(onClick = onCloseApp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Text("Zatvori aplikaciju", color = VaultColors.TextSecondary, style = MaterialTheme.typography.bodyMedium)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .combinedClickable(
+                            onClick = onCloseApp,
+                            onLongClick = onRevealUnlock
+                        )
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Text("U redu", color = VaultColors.AccentBright, style = MaterialTheme.typography.titleMedium)
+                }
+            }
+        }
+    }
+}

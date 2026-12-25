@@ -105,6 +105,7 @@ fun SettingsScreen(
     var showChangePinDialog by remember { mutableStateOf(false) }
     var showDecoyPinDialog by remember { mutableStateOf(false) }
     var pendingExportUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingExportIncremental by remember { mutableStateOf(false) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
 
     val cameraPermLauncher = rememberLauncherForActivityResult(
@@ -254,6 +255,30 @@ fun SettingsScreen(
             )
 
             SettingsToggleRow(
+                title = "Jump to Action u Video Playeru (#60)",
+                subtitle = "Preskače uvodnih 20% kad prvi put otvoriš dulji video (>2 min)",
+                checked = settings.videoJumpToAction,
+                onCheckedChange = { enabled ->
+                    repository.sessionManager.updateSettings { it.copy(videoJumpToAction = enabled) }
+                }
+            )
+
+            Text(
+                "Korak premotavanja u Video Playeru (#60)",
+                style = MaterialTheme.typography.bodyMedium,
+                color = VaultColors.TextPrimary
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(5, 10, 15, 30, 60).forEach { sec ->
+                    FilterChip(
+                        selected = settings.videoSeekStepSeconds == sec,
+                        onClick = { repository.sessionManager.updateSettings { it.copy(videoSeekStepSeconds = sec) } },
+                        label = { Text("±${sec}s") }
+                    )
+                }
+            }
+
+            SettingsToggleRow(
                 title = "Secure Shredder pri brisanju (#44)",
                 subtitle = "Prepisuje enkriptirane datoteke nasumičnim bajtovima prije brisanja",
                 checked = settings.secureShredEnabled,
@@ -305,6 +330,24 @@ fun SettingsScreen(
                 checked = settings.stealthCalculatorEnabled,
                 onCheckedChange = { enabled ->
                     repository.sessionManager.updateSettings { it.copy(stealthCalculatorEnabled = enabled) }
+                }
+            )
+
+            SettingsToggleRow(
+                title = "Fake Crash maska (#12)",
+                subtitle = "Prikazuje lažnu grešku 'Aplikacija je prestala raditi'; DUGI PRITISAK na 'U redu' otvara otključavanje",
+                checked = settings.fakeCrashLockEnabled,
+                onCheckedChange = { enabled ->
+                    repository.sessionManager.updateSettings { it.copy(fakeCrashLockEnabled = enabled) }
+                }
+            )
+
+            SettingsToggleRow(
+                title = "Travel Mode / Skriveni albumi (#59)",
+                subtitle = "Skriva albume označene kao skrivene (dugi pritisak na album). Upiši '#otkrij' u pretragu za privremeni prikaz",
+                checked = settings.travelModeEnabled,
+                onCheckedChange = { enabled ->
+                    repository.sessionManager.updateSettings { it.copy(travelModeEnabled = enabled) }
                 }
             )
 
@@ -396,10 +439,15 @@ fun SettingsScreen(
             }
         }
 
-        // 4. Enkriptirani Backup (.mvault)
+        // 4. Enkriptirani Backup (.mvault) + #42 Inkrementalni backup
         SettingsSectionCard("Enkriptirani Backup (.mvault)") {
             Text(
-                "Izvezi cijeli trezor u jednu lozinkom zaštićenu .mvault datoteku za prebacivanje na drugi uređaj.",
+                buildString {
+                    append("Izvezi cijeli trezor ili samo nove stavke od zadnjeg backupa (#42) u lozinkom zaštićenu .mvault datoteku.")
+                    if (settings.lastBackupTimestampMs > 0L) {
+                        append("\nZadnji backup: ${formatDateTime(settings.lastBackupTimestampMs)}")
+                    }
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = VaultColors.TextSecondary
             )
@@ -409,9 +457,10 @@ fun SettingsScreen(
                     Text("Obrada enkriptiranog backupa...", color = VaultColors.AccentBright)
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
                     onClick = {
+                        pendingExportIncremental = false
                         exportBackupLauncher.launch("trezor_backup_${System.currentTimeMillis() / 1000}.mvault")
                     },
                     enabled = !busyBackup,
@@ -422,8 +471,8 @@ fun SettingsScreen(
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Outlined.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Izvezi")
+                    Spacer(Modifier.width(4.dp))
+                    Text("Puni izvoz", maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = { importBackupLauncher.launch(arrayOf("*/*")) },
@@ -431,8 +480,20 @@ fun SettingsScreen(
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Outlined.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Uvezi")
+                    Spacer(Modifier.width(4.dp))
+                    Text("Uvezi", maxLines = 1)
+                }
+            }
+            if (settings.lastBackupTimestampMs > 0L) {
+                OutlinedButton(
+                    onClick = {
+                        pendingExportIncremental = true
+                        exportBackupLauncher.launch("trezor_diff_${System.currentTimeMillis() / 1000}.mvault")
+                    },
+                    enabled = !busyBackup,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Brzi inkrementalni backup (samo novo od zadnjeg #42)")
                 }
             }
         }
@@ -659,17 +720,21 @@ fun SettingsScreen(
     // Dijalog za lozinku backup izvoza
     pendingExportUri?.let { uri ->
         BackupPasswordDialog(
-            title = "Lozinka za enkriptirani backup",
-            confirmLabel = "Izvezi .mvault",
+            title = if (pendingExportIncremental) "Lozinka za inkrementalni backup (#42)" else "Lozinka za enkriptirani backup",
+            confirmLabel = if (pendingExportIncremental) "Izvezi novo (.mvault)" else "Izvezi .mvault",
             onDismiss = { pendingExportUri = null },
             onConfirm = { password ->
+                val isInc = pendingExportIncremental
                 pendingExportUri = null
                 busyBackup = true
                 scope.launch {
-                    val res = repository.exportEncryptedBackup(uri, password)
+                    val res = repository.exportEncryptedBackup(uri, password, incrementalOnly = isInc)
                     busyBackup = false
                     statusMessage = res.fold(
-                        onSuccess = { cnt -> "Backup uspješno izvezen ($cnt zapisa + sve datoteke)." },
+                        onSuccess = { cnt ->
+                            if (isInc) "Inkrementalni backup uspješno izvezen ($cnt novih/ažuriranih zapisa)."
+                            else "Backup uspješno izvezen ($cnt zapisa + sve datoteke)."
+                        },
                         onFailure = { e -> "Greška pri izvozu: ${e.message}" }
                     )
                 }

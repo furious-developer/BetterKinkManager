@@ -28,9 +28,18 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Vibration
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlinx.coroutines.delay
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -136,7 +145,8 @@ fun SextingScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val settings by repository.sessionManager.settings.collectAsState()
 
-    var subTab by remember { mutableIntStateOf(0) } // 0 = Poruke, 1 = Setovi, 2 = Kink Dice
+    var subTab by remember { mutableIntStateOf(0) } // 0 = Poruke, 1 = Setovi, 2 = Kink Dice, 3 = Tihi Tajmer (#18)
+    val haptic = LocalHapticFeedback.current
 
     val notes by repository.observeSextingNotes().collectAsState(initial = emptyList())
     val sets by repository.observeSextingSets().collectAsState(initial = emptyList())
@@ -160,6 +170,33 @@ fun SextingScreen(
     var diceIntensity by remember { mutableStateOf("ALL") } // ALL, SOFT, MEDIUM, WILD
     var currentPromptText by remember { mutableStateOf("Dodirni 'Zavrti' za novu sexting ideju, izazov ili kombinaciju kockica.") }
     var currentDiceCombo by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    // #18 Tihi Tajmer (Game / Edging / Task Timer — bez ikakvih sustavnih notifikacija!)
+    var timerTotalSec by remember { mutableIntStateOf(180) }
+    var timerRemainingSec by remember { mutableIntStateOf(180) }
+    var timerRunning by remember { mutableStateOf(false) }
+    var timerPulseIntervalSec by remember { mutableIntStateOf(0) } // 0 = samo na kraju, 30 ili 60s
+    var timerFinishedFlag by remember { mutableStateOf(false) }
+
+    LaunchedEffect(timerRunning) {
+        if (!timerRunning) return@LaunchedEffect
+        timerFinishedFlag = false
+        while (timerRunning && timerRemainingSec > 0) {
+            delay(1000L)
+            timerRemainingSec -= 1
+            if (timerPulseIntervalSec > 0 && timerRemainingSec > 0 && timerRemainingSec % timerPulseIntervalSec == 0) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            }
+        }
+        if (timerRunning && timerRemainingSec <= 0) {
+            timerRunning = false
+            timerFinishedFlag = true
+            repeat(3) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                delay(220L)
+            }
+        }
+    }
 
     val filteredNotes = remember(notes, selectedFilter, searchQuery) {
         notes.filter { n ->
@@ -190,18 +227,20 @@ fun SextingScreen(
         containerColor = VaultColors.BgPrimary,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = {
-                    when (subTab) {
-                        0 -> { editingNote = null; showNoteDialog = true }
-                        1 -> showCreateSetDialog = true
-                        else -> showAddPromptDialog = true
-                    }
-                },
-                containerColor = VaultColors.AccentBright,
-                contentColor = VaultColors.BgPrimary
-            ) {
-                Icon(Icons.Outlined.Add, contentDescription = "Dodaj")
+            if (subTab != 3) {
+                FloatingActionButton(
+                    onClick = {
+                        when (subTab) {
+                            0 -> { editingNote = null; showNoteDialog = true }
+                            1 -> showCreateSetDialog = true
+                            else -> showAddPromptDialog = true
+                        }
+                    },
+                    containerColor = VaultColors.AccentBright,
+                    contentColor = VaultColors.BgPrimary
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = "Dodaj")
+                }
             }
         }
     ) { innerPadding ->
@@ -215,9 +254,10 @@ fun SextingScreen(
                 containerColor = VaultColors.Surface,
                 contentColor = VaultColors.AccentBright
             ) {
-                Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("Poruke (${notes.size})") })
-                Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("Setovi (${sets.size})") })
-                Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("Kink Dice") })
+                Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("Poruke (${notes.size})", maxLines = 1) })
+                Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("Setovi (${sets.size})", maxLines = 1) })
+                Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("Dice", maxLines = 1) })
+                Tab(selected = subTab == 3, onClick = { subTab = 3 }, text = { Text("Tajmer", maxLines = 1) })
             }
 
             when (subTab) {
@@ -298,6 +338,31 @@ fun SextingScreen(
                                         }
                                         Spacer(Modifier.height(8.dp))
                                         Text(note.content, style = MaterialTheme.typography.bodyLarge, color = VaultColors.TextPrimary)
+                                        // #58 Ugrađene ilustracije / slike uz priču ili bilješku
+                                        val attachedIds = note.attachedMediaIds()
+                                        if (attachedIds.isNotEmpty()) {
+                                            Spacer(Modifier.height(8.dp))
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                items(attachedIds, key = { "${note.id}_$it" }) { mid ->
+                                                    val m = mediaMap[mid]
+                                                    if (m != null) {
+                                                        AsyncImage(
+                                                            model = EncryptedMediaKey(m.encryptedThumbName ?: m.encryptedFileName),
+                                                            imageLoader = imageLoader,
+                                                            contentDescription = m.title,
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier
+                                                                .size(72.dp)
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .clickable {
+                                                                    if (m.type == MediaTypes.VIDEO) onOpenVideo(m.id)
+                                                                    else onOpenImage(m.id)
+                                                                }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                         Spacer(Modifier.height(8.dp))
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                             IconButton(onClick = { copyWithToast(note.content) }) {
@@ -449,7 +514,7 @@ fun SextingScreen(
                 }
 
                 // v2.0 KINK DICE & SEXTING IZAZOVI GENERATOR
-                else -> {
+                2 -> {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -575,17 +640,106 @@ fun SextingScreen(
                         }
                     }
                 }
+
+                // #18 TIHI TAJMER (Game / Edging / Task Timer bez lockscreen notifikacija)
+                else -> {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = VaultColors.Surface),
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(22.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(Icons.Outlined.Timer, contentDescription = null, tint = VaultColors.AccentBright, modifier = Modifier.size(28.dp))
+                                Text(
+                                    text = "%02d:%02d".format(timerRemainingSec / 60, timerRemainingSec % 60),
+                                    style = MaterialTheme.typography.displaySmall,
+                                    color = if (timerFinishedFlag) VaultColors.Success else VaultColors.TextPrimary
+                                )
+                                Text(
+                                    text = when {
+                                        timerFinishedFlag -> "Vrijeme je isteklo! (tiha vibracija)"
+                                        timerRunning -> "Aktivan tihi tajmer — bez obavijesti na zaključanom ekranu"
+                                        else -> "Odaberi trajanje za igru, edging ili zadatak"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = VaultColors.TextSecondary,
+                                    textAlign = TextAlign.Center
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = {
+                                            if (timerRemainingSec <= 0) timerRemainingSec = timerTotalSec
+                                            timerRunning = !timerRunning
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = VaultColors.AccentBright, contentColor = VaultColors.BgPrimary)
+                                    ) {
+                                        Icon(if (timerRunning) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (timerRunning) "Pauza" else "Pokreni")
+                                    }
+                                    OutlinedButton(onClick = {
+                                        timerRunning = false
+                                        timerFinishedFlag = false
+                                        timerRemainingSec = timerTotalSec
+                                    }) {
+                                        Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Reset")
+                                    }
+                                }
+                            }
+                        }
+
+                        Text("Brzi preseti", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(listOf(60 to "1 min", 180 to "3 min", 300 to "5 min", 600 to "10 min", 900 to "15 min")) { (sec, lbl) ->
+                                FilterChip(
+                                    selected = timerTotalSec == sec,
+                                    onClick = {
+                                        timerRunning = false
+                                        timerFinishedFlag = false
+                                        timerTotalSec = sec
+                                        timerRemainingSec = sec
+                                    },
+                                    label = { Text(lbl) }
+                                )
+                            }
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Outlined.Vibration, contentDescription = null, tint = VaultColors.AccentBright, modifier = Modifier.size(18.dp))
+                            Text("Puls vibracije:", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)
+                            listOf(0 to "Samo kraj", 30 to "Svakih 30s", 60 to "Svaku min").forEach { (pSec, lbl) ->
+                                FilterChip(
+                                    selected = timerPulseIntervalSec == pSec,
+                                    onClick = { timerPulseIntervalSec = pSec },
+                                    label = { Text(lbl) }
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
-    // Dijalog: Nova/Uredi Sexting bilješka
+    // Dijalog: Nova/Uredi Sexting bilješka + #58 Ilustrirane priče (priložene slike iz trezora)
     if (showNoteDialog) {
         val existing = editingNote
         var title by remember(existing) { mutableStateOf(existing?.title ?: "") }
         var content by remember(existing) { mutableStateOf(existing?.content ?: "") }
         var category by remember(existing) { mutableStateOf(existing?.category ?: SextingCategories.TEMPLATE) }
         var tags by remember(existing) { mutableStateOf(existing?.tagsCsv ?: "") }
+        var attachedIds by remember(existing) { mutableStateOf(existing?.attachedMediaIds() ?: emptyList()) }
 
         AlertDialog(
             onDismissRequest = { showNoteDialog = false },
@@ -601,6 +755,32 @@ fun SextingScreen(
                     OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Naslov") }, singleLine = true)
                     OutlinedTextField(value = content, onValueChange = { content = it }, label = { Text("Tekst") }, minLines = 4)
                     OutlinedTextField(value = tags, onValueChange = { tags = it }, label = { Text("Tagovi") }, singleLine = true)
+                    if (allMedia.isNotEmpty()) {
+                        Text("Priloži slike u priču (#58 — odabrano ${attachedIds.size}):", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(allMedia.take(30), key = { it.id }) { m ->
+                                val picked = m.id in attachedIds
+                                Box(
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (picked) VaultColors.AccentBright else VaultColors.SurfaceElevated)
+                                        .clickable {
+                                            attachedIds = if (picked) attachedIds - m.id else attachedIds + m.id
+                                        }
+                                        .padding(if (picked) 2.5.dp else 0.dp)
+                                ) {
+                                    AsyncImage(
+                                        model = EncryptedMediaKey(m.encryptedThumbName ?: m.encryptedFileName),
+                                        imageLoader = imageLoader,
+                                        contentDescription = m.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(6.dp))
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -612,7 +792,8 @@ fun SextingScreen(
                                 repository.upsertSextingNote(
                                     SextingNoteEntity(
                                         existing?.id ?: UUID.randomUUID().toString(), category, title.trim(), content.trim(),
-                                        tags.trim(), existing?.isFavorite ?: false, existing?.createdAt ?: now, now
+                                        tags.trim(), existing?.isFavorite ?: false, existing?.createdAt ?: now, now,
+                                        attachedIds.joinToString(",")
                                     )
                                 )
                             }

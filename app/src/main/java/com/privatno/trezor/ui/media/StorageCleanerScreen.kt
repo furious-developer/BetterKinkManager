@@ -50,6 +50,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import coil.compose.AsyncImage
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.runtime.LaunchedEffect
+import com.privatno.trezor.data.PerceptualHash
 import com.privatno.trezor.data.MediaTypes
 import com.privatno.trezor.data.VaultRepository
 import com.privatno.trezor.media.EncryptedMediaKey
@@ -73,10 +76,28 @@ fun StorageCleanerScreen(
     val settings by repository.sessionManager.settings.collectAsState()
     val hasExternal = !settings.externalStorageTreeUri.isNullOrBlank()
 
-    var mode by remember { mutableIntStateOf(0) } // 0 = Najveći fajlovi, 1 = Nikad gledani videi
+    var mode by remember { mutableIntStateOf(0) } // 0 = Najveći, 1 = Nikad gledani, 2 = Slične slike (#53 dHash)
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var scanningSimilar by remember { mutableStateOf(false) }
+
+    LaunchedEffect(mode) {
+        if (mode == 2) {
+            scanningSimilar = true
+            repository.ensureDHashesForAllImages()
+            scanningSimilar = false
+        }
+    }
+
+    val similarGroups = remember(allVisual, mode) {
+        if (mode == 2) {
+            PerceptualHash.findSimilarGroups(
+                allVisual.filter { it.type == MediaTypes.IMAGE || it.type == MediaTypes.GIF },
+                maxDistance = 10
+            )
+        } else emptyList()
+    }
 
     val items = remember(allVisual, mode) {
         when (mode) {
@@ -136,8 +157,9 @@ fun StorageCleanerScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChip(selected = mode == 0, onClick = { mode = 0; selectedIds = emptySet() }, label = { Text("Najveći fajlovi") })
-            FilterChip(selected = mode == 1, onClick = { mode = 1; selectedIds = emptySet() }, label = { Text("Nikad gledani videi") })
+            FilterChip(selected = mode == 0, onClick = { mode = 0; selectedIds = emptySet() }, label = { Text("Najveći") })
+            FilterChip(selected = mode == 1, onClick = { mode = 1; selectedIds = emptySet() }, label = { Text("Nikad gledani") })
+            FilterChip(selected = mode == 2, onClick = { mode = 2; selectedIds = emptySet() }, label = { Text("Slične slike (#53)") })
         }
 
         if (selectedIds.isNotEmpty()) {
@@ -166,7 +188,55 @@ fun StorageCleanerScreen(
             )
         }
 
-        if (items.isEmpty()) {
+        if (mode == 2) {
+            if (scanningSimilar) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("Analiza vizualne sličnosti (dHash)...", color = VaultColors.AccentBright)
+                }
+            } else if (similarGroups.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("Nisu pronađene vizualno slične fotografije.", color = VaultColors.TextSecondary)
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(similarGroups.size) { idx ->
+                        val group = similarGroups[idx]
+                        Card(colors = CardDefaults.cardColors(containerColor = VaultColors.Surface), shape = RoundedCornerShape(12.dp)) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Slična grupa #${idx + 1} (${group.size} fotki) — označi višak za brisanje", style = MaterialTheme.typography.labelMedium, color = VaultColors.AccentBright)
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(group, key = { it.id }) { img ->
+                                        val checked = img.id in selectedIds
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(if (checked) VaultColors.Danger.copy(alpha = 0.25f) else VaultColors.SurfaceElevated)
+                                                .clickable { selectedIds = if (checked) selectedIds - img.id else selectedIds + img.id }
+                                                .padding(6.dp)
+                                        ) {
+                                            AsyncImage(
+                                                model = EncryptedMediaKey(img.encryptedThumbName ?: img.encryptedFileName),
+                                                imageLoader = imageLoader,
+                                                contentDescription = img.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.size(86.dp).clip(RoundedCornerShape(6.dp))
+                                            )
+                                            Text("${img.width}×${img.height}", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)
+                                            Text(if (checked) "✓ Obriši" else formatBytes(img.sizeBytes), style = MaterialTheme.typography.labelMedium, color = if (checked) VaultColors.Danger else VaultColors.TextPrimary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (items.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Outlined.CleaningServices, contentDescription = null, tint = VaultColors.Success)
