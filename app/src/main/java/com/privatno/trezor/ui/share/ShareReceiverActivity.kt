@@ -140,17 +140,22 @@ class ShareReceiverActivity : FragmentActivity() {
             var imported = 0
             var duplicates = 0
             var failed = 0
+            var firstError: String? = null
             for (uri in uris) {
-                when (app.repository.importFromUri(uri, skipDuplicates = true)) {
+                when (val res = app.repository.importFromUri(uri, skipDuplicates = true)) {
                     is ImportResult.Imported -> imported++
                     is ImportResult.Duplicate -> duplicates++
-                    is ImportResult.Failed -> failed++
+                    is ImportResult.Failed -> {
+                        failed++
+                        if (firstError == null) firstError = res.reason
+                    }
                 }
             }
             return buildString {
                 append("Spremljeno u trezor: $imported")
                 if (duplicates > 0) append("\nPreskočeno duplikata: $duplicates")
                 if (failed > 0) append("\nNeuspješno: $failed")
+                if (!firstError.isNullOrBlank()) append("\nRazlog: $firstError")
             }
         }
 

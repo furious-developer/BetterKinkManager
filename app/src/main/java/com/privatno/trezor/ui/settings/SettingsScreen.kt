@@ -461,6 +461,7 @@ fun SettingsScreen(
                 Button(
                     onClick = {
                         pendingExportIncremental = false
+                        repository.sessionManager.markShareGraceWindow(300_000L)
                         exportBackupLauncher.launch("trezor_backup_${System.currentTimeMillis() / 1000}.mvault")
                     },
                     enabled = !busyBackup,
@@ -475,7 +476,10 @@ fun SettingsScreen(
                     Text("Puni izvoz", maxLines = 1)
                 }
                 OutlinedButton(
-                    onClick = { importBackupLauncher.launch(arrayOf("*/*")) },
+                    onClick = {
+                        repository.sessionManager.markShareGraceWindow(300_000L)
+                        importBackupLauncher.launch(arrayOf("*/*"))
+                    },
                     enabled = !busyBackup,
                     modifier = Modifier.weight(1f)
                 ) {
@@ -488,6 +492,7 @@ fun SettingsScreen(
                 OutlinedButton(
                     onClick = {
                         pendingExportIncremental = true
+                        repository.sessionManager.markShareGraceWindow(300_000L)
                         exportBackupLauncher.launch("trezor_diff_${System.currentTimeMillis() / 1000}.mvault")
                     },
                     enabled = !busyBackup,
@@ -513,7 +518,10 @@ fun SettingsScreen(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
-                        onClick = { externalStorageLauncher.launch(null) },
+                        onClick = {
+                            repository.sessionManager.markShareGraceWindow(300_000L)
+                            externalStorageLauncher.launch(null)
+                        },
                         colors = ButtonDefaults.buttonColors(containerColor = VaultColors.AccentBright, contentColor = VaultColors.BgPrimary),
                         modifier = Modifier.weight(1f)
                     ) { Text(if (settings.externalStorageTreeUri == null) "Odaberi SD/USB mapu" else "Promijeni mapu") }

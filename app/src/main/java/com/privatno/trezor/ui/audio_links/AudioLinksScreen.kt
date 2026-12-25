@@ -185,7 +185,10 @@ fun AudioLinksScreen(repository: VaultRepository) {
             FloatingActionButton(
                 onClick = {
                     when (selectedTab) {
-                        0 -> audioImportLauncher.launch(arrayOf("audio/*"))
+                        0 -> {
+                            repository.sessionManager.markShareGraceWindow(300_000L)
+                            audioImportLauncher.launch(arrayOf("audio/*"))
+                        }
                         1 -> showAddBookmarkDialog = true
                         2 -> { editingAccount = null; showAccountDialog = true }
                         else -> { editingWishlist = null; showWishlistDialog = true }

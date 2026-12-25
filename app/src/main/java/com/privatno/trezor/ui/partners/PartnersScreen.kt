@@ -817,7 +817,10 @@ fun PartnerDetailScreen(
             else -> {
                 Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
-                        onClick = { importChatLauncher.launch(arrayOf("text/plain", "*/*")) },
+                        onClick = {
+                            repository.sessionManager.markShareGraceWindow(300_000L)
+                            importChatLauncher.launch(arrayOf("text/plain", "*/*"))
+                        },
                         colors = ButtonDefaults.buttonColors(containerColor = VaultColors.AccentBright, contentColor = VaultColors.BgPrimary),
                         modifier = Modifier.fillMaxWidth()
                     ) {

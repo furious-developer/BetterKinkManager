@@ -65,7 +65,6 @@ object ChunkedAesGcmFile {
         val baseNonce = VaultCrypto.generateRandomBytes(8)
         val digest = MessageDigest.getInstance("SHA-256")
         val keySpec = SecretKeySpec(fileKey, "AES")
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
 
         var totalPlaintext = 0L
         var chunkIndex = 0
@@ -87,6 +86,7 @@ object ChunkedAesGcmFile {
 
                         val nonce = buildChunkNonce(baseNonce, chunkIndex)
                         val aad = buildChunkAad(chunkIndex, pendingLen, isFinal)
+                        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                         cipher.init(Cipher.ENCRYPT_MODE, keySpec, GCMParameterSpec(GCM_TAG_BYTES * 8, nonce))
                         cipher.updateAAD(aad)
                         fos.write(cipher.doFinal(buffer, 0, pendingLen))
@@ -136,7 +136,6 @@ object ChunkedAesGcmFile {
         val baseNonce = VaultCrypto.generateRandomBytes(8)
         val digest = MessageDigest.getInstance("SHA-256")
         val keySpec = SecretKeySpec(fileKey, "AES")
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
 
         var totalPlaintext = 0L
         var chunkIndex = 0
@@ -163,6 +162,7 @@ object ChunkedAesGcmFile {
 
                         val nonce = buildChunkNonce(baseNonce, chunkIndex)
                         val aad = buildChunkAad(chunkIndex, pendingLen, isFinal)
+                        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                         cipher.init(Cipher.ENCRYPT_MODE, keySpec, GCMParameterSpec(GCM_TAG_BYTES * 8, nonce))
                         cipher.updateAAD(aad)
                         val enc = cipher.doFinal(buffer, 0, pendingLen)

@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import java.io.File
 import java.security.KeyStore
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -87,6 +88,7 @@ class SessionKeyManager(private val context: Context) {
     @Volatile private var activeRsaPrivateKey: ByteArray? = null
     @Volatile private var activeMode: VaultMode? = null
     @Volatile private var shareGraceUntilMs: Long = 0L
+    private val activeProtectedWork = AtomicInteger(0)
 
     fun isInitialized(): Boolean = metaFile.exists()
     fun currentMode(): VaultMode? = activeMode
@@ -122,10 +124,21 @@ class SessionKeyManager(private val context: Context) {
     }
 
     fun markShareGraceWindow(durationMs: Long = 120_000L) {
-        shareGraceUntilMs = System.currentTimeMillis() + durationMs
+        val target = System.currentTimeMillis() + durationMs
+        if (target > shareGraceUntilMs) shareGraceUntilMs = target
     }
 
     fun isWithinShareGraceWindow(): Boolean = System.currentTimeMillis() < shareGraceUntilMs
+
+    fun beginProtectedWork() {
+        activeProtectedWork.incrementAndGet()
+    }
+
+    fun endProtectedWork() {
+        activeProtectedWork.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
+    }
+
+    fun isProtectedWorkActive(): Boolean = activeProtectedWork.get() > 0
 
     @Synchronized
     fun setupInitialVault(

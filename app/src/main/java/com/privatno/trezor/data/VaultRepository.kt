@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import com.privatno.trezor.media.EncryptedAndroidMediaDataSource
@@ -35,7 +36,8 @@ data class FolderImportSummary(
     val imported: Int,
     val duplicates: Int,
     val failed: Int,
-    val albumsCreated: Int
+    val albumsCreated: Int,
+    val firstError: String? = null
 )
 
 data class StorageStats(
@@ -291,12 +293,21 @@ class VaultRepository(
         uri: Uri,
         forcedType: String? = null,
         albumId: String? = null,
-        skipDuplicates: Boolean = true
+        skipDuplicates: Boolean = true,
+        knownDisplayName: String? = null,
+        knownMimeType: String? = null
     ): ImportResult = withContext(Dispatchers.IO) {
-        runCatching {
+        sessionManager.beginProtectedWork()
+        var createdLocalEncFile: File? = null
+        var createdExtDocUri: Uri? = null
+        try {
             val cr = context.contentResolver
-            val mime = cr.getType(uri) ?: "application/octet-stream"
-            val displayName = queryDisplayName(uri) ?: "Stavka_${System.currentTimeMillis() % 100000}"
+            val mime = knownMimeType?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+                ?: runCatching { cr.getType(uri) }.getOrNull()
+                ?: "application/octet-stream"
+            val displayName = knownDisplayName?.takeIf { it.isNotBlank() }
+                ?: queryDisplayName(uri)
+                ?: "Stavka_${System.currentTimeMillis() % 100000}"
             val type = forcedType ?: detectMediaType(mime, displayName)
 
             val id = UUID.randomUUID().toString()
@@ -311,22 +322,40 @@ class VaultRepository(
             var extDocUri: Uri? = null
             val encResult: ChunkedAesGcmFile.EncryptResult
 
+            fun openSourceStream(): InputStream? {
+                return runCatching { cr.openInputStream(uri) }.getOrNull()
+                    ?: runCatching {
+                        cr.openFileDescriptor(uri, "r")?.let { ParcelFileDescriptor.AutoCloseInputStream(it) }
+                    }.getOrNull()
+            }
+
             if (useExternal) {
+                if (!isExternalStorageAvailable()) {
+                    VaultCrypto.wipe(fileKey)
+                    return@withContext ImportResult.Failed(
+                        "Vanjska SD/USB pohrana nije spojena — spoji uređaj ili isključi 'Uvozi videe na SD/USB' u Postavkama."
+                    )
+                }
                 extDocUri = createExternalDocument(settings.externalStorageTreeUri!!, encFileName)
-                    ?: error("Vanjska pohrana nije dostupna za upis.")
+                    ?: run {
+                        VaultCrypto.wipe(fileKey)
+                        return@withContext ImportResult.Failed("Nije moguće kreirati datoteku na vanjskoj SD/USB pohrani.")
+                    }
+                createdExtDocUri = extDocUri
                 encResult = try {
-                    cr.openInputStream(uri)?.use { ins ->
+                    openSourceStream()?.use { ins ->
                         ChunkedAesGcmFile.encryptStreamToSafUri(context, ins, extDocUri, fileKey)
-                    } ?: return@withContext ImportResult.Failed("Nije moguće otvoriti datoteku")
+                    } ?: return@withContext ImportResult.Failed("Nije moguće otvoriti datoteku '$displayName' (provjeri postoji li još na toj lokaciji).")
                 } finally {
                     VaultCrypto.wipe(fileKey)
                 }
             } else {
                 val encFile = resolveEncryptedFile(encFileName)
+                createdLocalEncFile = encFile
                 encResult = try {
-                    cr.openInputStream(uri)?.use { ins ->
+                    openSourceStream()?.use { ins ->
                         ChunkedAesGcmFile.encryptStream(ins, encFile, fileKey)
-                    } ?: return@withContext ImportResult.Failed("Nije moguće otvoriti datoteku")
+                    } ?: return@withContext ImportResult.Failed("Nije moguće otvoriti datoteku '$displayName' (provjeri postoji li još na toj lokaciji).")
                 } finally {
                     VaultCrypto.wipe(fileKey)
                 }
@@ -367,8 +396,15 @@ class VaultRepository(
             )
             requireDb().mediaDao().insert(finalEntity)
             ImportResult.Imported(finalEntity)
-        }.getOrElse { e ->
-            ImportResult.Failed(e.message ?: "Greška pri uvozu")
+        } catch (e: Throwable) {
+            runCatching { createdLocalEncFile?.delete() }
+            runCatching {
+                createdExtDocUri?.let { SecureFileShredder.shredAndDeleteSafUri(context, it, false) }
+            }
+            val msg = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+            ImportResult.Failed("${e.javaClass.simpleName}: $msg")
+        } finally {
+            sessionManager.endProtectedWork()
         }
     }
 
@@ -380,68 +416,88 @@ class VaultRepository(
         skipDuplicates: Boolean = true,
         onProgress: (done: Int, total: Int, folderName: String) -> Unit = { _, _, _ -> }
     ): FolderImportSummary = withContext(Dispatchers.IO) {
-        data class FoundDoc(val uri: Uri, val mime: String, val folderName: String)
+        sessionManager.beginProtectedWork()
+        try {
+            data class FoundDoc(val uri: Uri, val name: String, val mime: String, val folderName: String)
 
-        val discovered = mutableListOf<FoundDoc>()
-        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        val rootName = queryTreeDocDisplayName(treeUri, rootDocId) ?: "Uvezena mapa"
+            val discovered = mutableListOf<FoundDoc>()
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val rootName = queryTreeDocDisplayName(treeUri, rootDocId) ?: "Uvezena mapa"
 
-        fun walk(parentDocId: String, currentFolderName: String, depth: Int) {
-            if (depth > 6) return
-            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
-            val projection = arrayOf(
-                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                DocumentsContract.Document.COLUMN_MIME_TYPE
-            )
-            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
-                while (c.moveToNext()) {
-                    val docId = c.getString(0) ?: continue
-                    val name = c.getString(1) ?: ""
-                    val mime = c.getString(2) ?: ""
-                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        walk(docId, name.ifBlank { currentFolderName }, depth + 1)
-                    } else if (
-                        mime.startsWith("image/") ||
-                        mime.startsWith("video/") ||
-                        mime.startsWith("audio/") ||
-                        name.lowercase().let { n ->
-                            n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png") ||
-                                n.endsWith(".webp") || n.endsWith(".gif") || n.endsWith(".mp4") ||
-                                n.endsWith(".mkv") || n.endsWith(".webm") || n.endsWith(".mp3") || n.endsWith(".m4a")
+            fun walk(parentDocId: String, currentFolderName: String, depth: Int) {
+                if (depth > 6) return
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+                val projection = arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE
+                )
+                context.contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
+                    while (c.moveToNext()) {
+                        val docId = c.getString(0) ?: continue
+                        val name = c.getString(1) ?: ""
+                        val mime = c.getString(2) ?: ""
+                        if (name.startsWith(".")) continue
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            walk(docId, name.ifBlank { currentFolderName }, depth + 1)
+                        } else if (
+                            mime.startsWith("image/") ||
+                            mime.startsWith("video/") ||
+                            mime.startsWith("audio/") ||
+                            name.lowercase().let { n ->
+                                n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png") ||
+                                    n.endsWith(".webp") || n.endsWith(".gif") || n.endsWith(".mp4") ||
+                                    n.endsWith(".mkv") || n.endsWith(".webm") || n.endsWith(".mp3") || n.endsWith(".m4a")
+                            }
+                        ) {
+                            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                            discovered.add(FoundDoc(docUri, name, mime, currentFolderName))
                         }
-                    ) {
-                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                        discovered.add(FoundDoc(docUri, mime, currentFolderName))
                     }
                 }
             }
-        }
 
-        walk(rootDocId, rootName, 0)
+            walk(rootDocId, rootName, 0)
 
-        val albumCache = HashMap<String, String>()
-        var imported = 0
-        var duplicates = 0
-        var failed = 0
-        val createdAlbums = HashSet<String>()
+            val albumCache = HashMap<String, String>()
+            var imported = 0
+            var duplicates = 0
+            var failed = 0
+            var firstError: String? = null
+            val createdAlbums = HashSet<String>()
 
-        discovered.forEachIndexed { idx, doc ->
-            onProgress(idx + 1, discovered.size, doc.folderName)
-            val albumId = albumCache.getOrPut(doc.folderName) {
-                val existed = requireDb().albumDao().findByName(doc.folderName) != null
-                val aid = getOrCreateAlbumId(doc.folderName)
-                if (!existed) createdAlbums.add(aid)
-                aid
+            discovered.forEachIndexed { idx, doc ->
+                onProgress(idx + 1, discovered.size, doc.folderName)
+                val albumId = albumCache.getOrPut(doc.folderName) {
+                    val existed = requireDb().albumDao().findByName(doc.folderName) != null
+                    val aid = getOrCreateAlbumId(doc.folderName)
+                    if (!existed) createdAlbums.add(aid)
+                    aid
+                }
+                when (
+                    val res = importFromUri(
+                        uri = doc.uri,
+                        albumId = albumId,
+                        skipDuplicates = skipDuplicates,
+                        knownDisplayName = doc.name,
+                        knownMimeType = doc.mime
+                    )
+                ) {
+                    is ImportResult.Imported -> imported++
+                    is ImportResult.Duplicate -> duplicates++
+                    is ImportResult.Failed -> {
+                        failed++
+                        if (firstError == null) firstError = res.reason
+                    }
+                }
             }
-            when (importFromUri(doc.uri, albumId = albumId, skipDuplicates = skipDuplicates)) {
-                is ImportResult.Imported -> imported++
-                is ImportResult.Duplicate -> duplicates++
-                is ImportResult.Failed -> failed++
-            }
-        }
 
-        FolderImportSummary(imported, duplicates, failed, createdAlbums.size)
+            FolderImportSummary(imported, duplicates, failed, createdAlbums.size, firstError)
+        } catch (e: Throwable) {
+            FolderImportSummary(0, 0, 1, 0, "${e.javaClass.simpleName}: ${e.message ?: "Greška pri uvozu mape"}")
+        } finally {
+            sessionManager.endProtectedWork()
+        }
     }
 
     private fun queryTreeDocDisplayName(treeUri: Uri, docId: String): String? {

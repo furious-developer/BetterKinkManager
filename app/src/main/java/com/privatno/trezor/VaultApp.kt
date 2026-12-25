@@ -43,8 +43,8 @@ class VaultApp : Application() {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStop(owner: LifecycleOwner) {
                 if (sessionManager.sessionState.value !is VaultSessionState.Unlocked) return
-                // Ako korisnik upravo dijeli putem Safe Sharea, ne zaključavaj odmah u sekundi
-                if (sessionManager.isWithinShareGraceWindow()) return
+                // Ako korisnik upravo dijeli, bira datoteke ili traje dugi uvoz/backup, ne zaključavaj
+                if (sessionManager.isWithinShareGraceWindow() || sessionManager.isProtectedWorkActive()) return
 
                 val timeoutSec = sessionManager.settings.value.autoLockSeconds
                 cancelPendingAutoLock()

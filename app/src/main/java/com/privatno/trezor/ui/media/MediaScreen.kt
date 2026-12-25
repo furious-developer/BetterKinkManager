@@ -4,6 +4,8 @@ import android.app.Activity
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.view.WindowManager
+import androidx.compose.runtime.DisposableEffect
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -197,6 +199,13 @@ fun MediaScreen(
     var lastImportSummary by remember { mutableStateOf<String?>(null) }
     var urisPendingOriginalDelete by remember { mutableStateOf<List<Uri>>(emptyList()) }
 
+    // Održi ekran budnim tijekom uvoza velikih videa da se uređaj ne zaključa usred enkripcije
+    DisposableEffect(importing) {
+        val win = (context as? Activity)?.window
+        if (importing) win?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose { win?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+
     var showCreateAlbumDialog by remember { mutableStateOf(false) }
     var showCreateSmartPlaylistDialog by remember { mutableStateOf(false) }
     var albumForOptions by remember { mutableStateOf<AlbumEntity?>(null) }
@@ -233,13 +242,17 @@ fun MediaScreen(
         importing = true
         scope.launch {
             var imported = 0; var duplicates = 0; var failed = 0
+            var firstError: String? = null
             val importedUris = mutableListOf<Uri>()
             uris.forEachIndexed { idx, uri ->
                 importProgressText = "Enkriptiranje ${idx + 1}/${uris.size}..."
-                when (repository.importFromUri(uri, albumId = selectedAlbumId, skipDuplicates = true)) {
+                when (val res = repository.importFromUri(uri, albumId = selectedAlbumId, skipDuplicates = true)) {
                     is ImportResult.Imported -> { imported++; importedUris.add(uri) }
                     is ImportResult.Duplicate -> duplicates++
-                    is ImportResult.Failed -> failed++
+                    is ImportResult.Failed -> {
+                        failed++
+                        if (firstError == null) firstError = res.reason
+                    }
                 }
             }
             importing = false; importProgressText = ""
@@ -247,6 +260,7 @@ fun MediaScreen(
                 append("Uvezeno: $imported")
                 if (duplicates > 0) append(" • Duplikata: $duplicates")
                 if (failed > 0) append(" • Grešaka: $failed")
+                if (!firstError.isNullOrBlank()) append("\nRazlog: $firstError")
             }
             if (importedUris.isNotEmpty()) urisPendingOriginalDelete = importedUris
         }
@@ -262,7 +276,12 @@ fun MediaScreen(
                 importProgressText = "Mapa '$folder': $done/$total..."
             }
             importing = false; importProgressText = ""
-            lastImportSummary = "Mapa uvezena: ${summary.imported} stavki • ${summary.albumsCreated} novih albuma"
+            lastImportSummary = buildString {
+                append("Mapa uvezena: ${summary.imported} stavki • ${summary.albumsCreated} novih albuma")
+                if (summary.duplicates > 0) append(" • Duplikata: ${summary.duplicates}")
+                if (summary.failed > 0) append(" • Grešaka: ${summary.failed}")
+                if (!summary.firstError.isNullOrBlank()) append("\nRazlog: ${summary.firstError}")
+            }
         }
     }
 
@@ -315,7 +334,10 @@ fun MediaScreen(
         floatingActionButton = {
             if (!inSelectionMode) {
                 FloatingActionButton(
-                    onClick = { importLauncher.launch(arrayOf("image/*", "video/*")) },
+                    onClick = {
+                        repository.sessionManager.markShareGraceWindow(300_000L)
+                        importLauncher.launch(arrayOf("image/*", "video/*"))
+                    },
                     containerColor = VaultColors.AccentBright,
                     contentColor = VaultColors.BgPrimary
                 ) { Icon(Icons.Outlined.Add, contentDescription = "Uvezi medije") }
@@ -394,7 +416,10 @@ fun MediaScreen(
                                 }
                             }
                         }
-                        IconButton(onClick = { folderImportLauncher.launch(null) }, modifier = Modifier.size(36.dp)) {
+                        IconButton(onClick = {
+                            repository.sessionManager.markShareGraceWindow(300_000L)
+                            folderImportLauncher.launch(null)
+                        }, modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Outlined.FolderOpen, contentDescription = "Uvezi mapu", tint = VaultColors.AccentBright)
                         }
                         IconButton(onClick = onOpenStorageCleaner, modifier = Modifier.size(36.dp)) {
