@@ -1,6 +1,7 @@
 package com.privatno.trezor.ui.settings
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -129,6 +130,22 @@ fun SettingsScreen(
         if (uri != null) pendingImportUri = uri
     }
 
+    // #49 Odabir vanjske SD kartice / USB-C OTG mape (SAF persistable permission)
+    val externalStorageLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            repository.sessionManager.updateSettings { it.copy(externalStorageTreeUri = treeUri.toString()) }
+            statusMessage = "Vanjska SD / USB-C pohrana uspješno povezana!"
+        }
+    }
+
     LaunchedEffect(Unit) {
         storageStats = runCatching { repository.getStorageStats() }.getOrNull()
     }
@@ -209,6 +226,42 @@ fun SettingsScreen(
                 }
             )
 
+            SettingsToggleRow(
+                title = "Shake-to-Lock (#40)",
+                subtitle = "Naglo dvostruko protresanje mobitela trenutno zaključava trezor",
+                checked = settings.shakeToLockEnabled,
+                onCheckedChange = { enabled ->
+                    repository.sessionManager.updateSettings { it.copy(shakeToLockEnabled = enabled) }
+                }
+            )
+
+            SettingsToggleRow(
+                title = "Minimiziraj na početni ekran pri Panicu (#40)",
+                subtitle = "Nakon Panic zaključavanja automatski prebacuje na Android Home zaslon",
+                checked = settings.panicMinimizeToHome,
+                onCheckedChange = { enabled ->
+                    repository.sessionManager.updateSettings { it.copy(panicMinimizeToHome = enabled) }
+                }
+            )
+
+            SettingsToggleRow(
+                title = "Mute-Start za videozapise (#21)",
+                subtitle = "Svi videi počinju utišani dok ručno ne uključiš zvuk (+ automatska pauza pri odspajanju slušalica)",
+                checked = settings.muteStartVideos,
+                onCheckedChange = { enabled ->
+                    repository.sessionManager.updateSettings { it.copy(muteStartVideos = enabled) }
+                }
+            )
+
+            SettingsToggleRow(
+                title = "Secure Shredder pri brisanju (#44)",
+                subtitle = "Prepisuje enkriptirane datoteke nasumičnim bajtovima prije brisanja",
+                checked = settings.secureShredEnabled,
+                onCheckedChange = { enabled ->
+                    repository.sessionManager.updateSettings { it.copy(secureShredEnabled = enabled) }
+                }
+            )
+
             Text(
                 "Automatsko zaključavanje u pozadini",
                 style = MaterialTheme.typography.bodyMedium,
@@ -273,6 +326,11 @@ fun SettingsScreen(
                     )
                 }
             }
+            Text(
+                "Savjet (#41): Možeš dodati i neutralnu Quick Settings pločicu te Home-screen widget 'Kalkulator'.",
+                style = MaterialTheme.typography.labelMedium,
+                color = VaultColors.TextSecondary
+            )
         }
 
         // 3. Napredna zaštita — VIDLJIVO ISKLJUČIVO U REAL MODU (skriveno u Decoy modu!)
@@ -379,11 +437,55 @@ fun SettingsScreen(
             }
         }
 
+        // 4.5 Vanjska SD kartica / USB-C OTG pohrana (#49) — samo u REAL modu
+        if (isRealMode) {
+            val extConnected = remember(settings.externalStorageTreeUri) { repository.isExternalStorageAvailable() }
+            SettingsSectionCard("Vanjska pohrana (SD / USB-C OTG — #49)") {
+                Text(
+                    text = when {
+                        settings.externalStorageTreeUri == null -> "Nije postavljeno — poveži mapu na SD kartici ili USB-C sticku za O(1) streaming velikih filmova bez kopiranja na mobitel."
+                        extConnected -> "Status: SPOJENO i spremno za streaming."
+                        else -> "Status: Postavljeno, ali SD/USB stick trenutno nije spojen."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (extConnected) VaultColors.Success else VaultColors.TextSecondary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { externalStorageLauncher.launch(null) },
+                        colors = ButtonDefaults.buttonColors(containerColor = VaultColors.AccentBright, contentColor = VaultColors.BgPrimary),
+                        modifier = Modifier.weight(1f)
+                    ) { Text(if (settings.externalStorageTreeUri == null) "Odaberi SD/USB mapu" else "Promijeni mapu") }
+                    if (settings.externalStorageTreeUri != null) {
+                        OutlinedButton(
+                            onClick = {
+                                repository.sessionManager.updateSettings {
+                                    it.copy(externalStorageTreeUri = null, importVideosToExternal = false)
+                                }
+                                statusMessage = "Veza s vanjskom pohranom uklonjena."
+                            }
+                        ) { Text("Odspoji") }
+                    }
+                }
+                if (settings.externalStorageTreeUri != null) {
+                    SettingsToggleRow(
+                        title = "Uvozi nove videe izravno na SD/USB-C",
+                        subtitle = "Enkriptira velike filmove ravno na vanjsku memoriju",
+                        checked = settings.importVideosToExternal,
+                        onCheckedChange = { enabled ->
+                            repository.sessionManager.updateSettings { it.copy(importVideosToExternal = enabled) }
+                        }
+                    )
+                }
+            }
+        }
+
         // 5. Pohrana i privatnost
         SettingsSectionCard("Pohrana i offline status") {
             storageStats?.let { st ->
                 Text(
-                    "Mediji: ${st.imageCount} slika/GIF • ${st.videoCount} videa • ${st.audioCount} audio",
+                    "Mediji: ${st.imageCount} slika/GIF • ${st.videoCount} videa • ${st.audioCount} audio" +
+                        if (st.externalCount > 0) " (${st.externalCount} na SD/USB)" else "",
                     style = MaterialTheme.typography.bodyMedium,
                     color = VaultColors.TextPrimary
                 )

@@ -27,6 +27,8 @@ import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -286,6 +288,20 @@ fun MediaViewerScreen(
                         }
                     }
                     OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Bilješke") }, minLines = 2)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Ocjena:", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)
+                        for (star in 1..5) {
+                            Icon(
+                                imageVector = if (star <= currentMedia.rating) Icons.Outlined.Star else Icons.Outlined.StarOutline,
+                                contentDescription = "$star★",
+                                tint = if (star <= currentMedia.rating) VaultColors.Warning else VaultColors.TextSecondary,
+                                modifier = Modifier.clickable {
+                                    val next = if (currentMedia.rating == star) 0 else star
+                                    scope.launch { repository.updateMediaRating(currentMedia.id, next) }
+                                }
+                            )
+                        }
+                    }
                     if (shareLogs.isNotEmpty()) {
                         Text(
                             text = "Poslano (${shareLogs.size}): " +
@@ -329,7 +345,8 @@ fun MediaViewerScreen(
                     } else {
                         OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Napomena (opcionalno)") }, singleLine = true)
                         partners.forEach { p ->
-                            Row(
+                            val prevLogs = shareLogs.filter { it.partnerId == p.id }
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
@@ -338,11 +355,19 @@ fun MediaViewerScreen(
                                         scope.launch { repository.logSharedMedia(p.id, currentMedia.id, note = note) }
                                         showLogPartnerDialog = false
                                     }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {
-                                Text(p.name, color = VaultColors.TextPrimary)
-                                Text(p.platform, color = VaultColors.TextSecondary, style = MaterialTheme.typography.labelMedium)
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(p.name, color = VaultColors.TextPrimary)
+                                    Text(p.platform, color = VaultColors.TextSecondary, style = MaterialTheme.typography.labelMedium)
+                                }
+                                if (prevLogs.isNotEmpty()) {
+                                    Text(
+                                        text = "⚠ Već poslano ovom partneru (${formatDateTime(prevLogs.first().sharedAt)})!",
+                                        color = VaultColors.Warning,
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
                             }
                         }
                     }

@@ -1,14 +1,19 @@
 package com.privatno.trezor.security
 
+import android.content.Context
+import android.net.Uri
+import android.os.ParcelFileDescriptor
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -16,22 +21,8 @@ import javax.crypto.spec.SecretKeySpec
 
 /**
  * Chunked AES-256-GCM enkriptirani format datoteka (`MYKV` v1).
- *
- * Zaglavlje (32 bajta):
- * - magic: "MYKV" (4 B)
- * - version: 0x01 (1 B)
- * - flags: 0x00 (1 B)
- * - chunkSize: int32 (4 B, zadano 65536 B)
- * - baseNonce: 8 nasumičnih bajtova (8 B)
- * - plaintextLength: int64 (8 B)
- * - reserved: 6 bajtova (6 B)
- *
- * Svaki blok i enkriptiran je s AES-256-GCM koristeći:
- * - nonce = baseNonce (8 B) || chunkIndex (4 B big-endian)
- * - AAD   = magic (4 B) || version (1 B) || chunkIndex (4 B) || plaintextLength (8 B)
- *
- * Omogućuje O(1) random-access seekanje u višemegabajtnim/gigabajtnim videima bez raspakiravanja na disk
- * te izračun SHA-256 hasha u jednom prolazu pri uvozu za detekciju duplikata.
+ * Podržava O(1) random-access seekanje kako za interne datoteke (`File`) tako i za vanjsku
+ * SD karticu / USB-C OTG pohranu preko SAF `ParcelFileDescriptor` -> `FileChannel` (#49)!
  */
 object ChunkedAesGcmFile {
     private val MAGIC = byteArrayOf('M'.code.toByte(), 'Y'.code.toByte(), 'K'.code.toByte(), 'V'.code.toByte())
@@ -76,26 +67,18 @@ object ChunkedAesGcmFile {
         val keySpec = SecretKeySpec(fileKey, "AES")
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
 
-        // Prvi prolaz: zapiši privremeni header (plaintextLength = 0) pa ažuriraj nakon završetka?
-        // Budući da AAD veže chunkIndex (ne i nepoznati plaintextLength u streamu), AAD je:
-        // magic (4B) || version (1B) || chunkIndex (4B) || chunkPlainLen (4B) || isFinalChunk (1B)
-        // čime štitimo i redoslijed blokova i truncation napad (zadnji blok mora imati isFinalChunk = 1)!
         var totalPlaintext = 0L
         var chunkIndex = 0
         val buffer = ByteArray(chunkSize)
 
         try {
             FileOutputStream(tempFile).use { fos ->
-                // Placeholder zaglavlje
                 fos.write(ByteArray(HEADER_SIZE))
 
                 var pendingLen = readFullChunk(input, buffer)
-                if (pendingLen <= 0) {
-                    // Prazna datoteka: 0 blokova
-                    totalPlaintext = 0L
-                } else {
+                if (pendingLen > 0) {
+                    val nextBuffer = ByteArray(chunkSize)
                     while (pendingLen > 0) {
-                        val nextBuffer = ByteArray(chunkSize)
                         val nextLen = readFullChunk(input, nextBuffer)
                         val isFinal = nextLen <= 0
 
@@ -106,8 +89,7 @@ object ChunkedAesGcmFile {
                         val aad = buildChunkAad(chunkIndex, pendingLen, isFinal)
                         cipher.init(Cipher.ENCRYPT_MODE, keySpec, GCMParameterSpec(GCM_TAG_BYTES * 8, nonce))
                         cipher.updateAAD(aad)
-                        val encrypted = cipher.doFinal(buffer, 0, pendingLen)
-                        fos.write(encrypted)
+                        fos.write(cipher.doFinal(buffer, 0, pendingLen))
 
                         chunkIndex++
                         onProgress?.invoke(totalPlaintext)
@@ -120,17 +102,7 @@ object ChunkedAesGcmFile {
                 fos.flush()
             }
 
-            // Zapiši konačno zaglavlje na početak datoteke
-            val headerBytes = ByteBuffer.allocate(HEADER_SIZE)
-                .put(MAGIC)
-                .put(VERSION)
-                .put(0.toByte())
-                .putInt(chunkSize)
-                .put(baseNonce)
-                .putLong(totalPlaintext)
-                .put(ByteArray(6))
-                .array()
-
+            val headerBytes = buildHeaderBytes(chunkSize, baseNonce, totalPlaintext)
             RandomAccessFile(tempFile, "rw").use { raf ->
                 raf.seek(0)
                 raf.write(headerBytes)
@@ -150,9 +122,85 @@ object ChunkedAesGcmFile {
         }
     }
 
+    /**
+     * Izravno stream-enkriptiranje na vanjski SAF dokument (SD kartica / USB-C OTG stick, #49).
+     */
+    fun encryptStreamToSafUri(
+        context: Context,
+        input: InputStream,
+        destDocUri: Uri,
+        fileKey: ByteArray,
+        chunkSize: Int = DEFAULT_CHUNK_SIZE,
+        onProgress: ((Long) -> Unit)? = null
+    ): EncryptResult {
+        val baseNonce = VaultCrypto.generateRandomBytes(8)
+        val digest = MessageDigest.getInstance("SHA-256")
+        val keySpec = SecretKeySpec(fileKey, "AES")
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+
+        var totalPlaintext = 0L
+        var chunkIndex = 0
+        val buffer = ByteArray(chunkSize)
+
+        val pfd = context.contentResolver.openFileDescriptor(destDocUri, "rw")
+            ?: error("Nije moguće otvoriti vanjsku datoteku za pisanje")
+
+        pfd.use { descriptor ->
+            FileOutputStream(descriptor.fileDescriptor).channel.use { channel ->
+                channel.truncate(0L)
+                writeFully(channel, ByteBuffer.wrap(ByteArray(HEADER_SIZE)), 0L)
+                var writeOffset = HEADER_SIZE.toLong()
+
+                var pendingLen = readFullChunk(input, buffer)
+                if (pendingLen > 0) {
+                    val nextBuffer = ByteArray(chunkSize)
+                    while (pendingLen > 0) {
+                        val nextLen = readFullChunk(input, nextBuffer)
+                        val isFinal = nextLen <= 0
+
+                        digest.update(buffer, 0, pendingLen)
+                        totalPlaintext += pendingLen
+
+                        val nonce = buildChunkNonce(baseNonce, chunkIndex)
+                        val aad = buildChunkAad(chunkIndex, pendingLen, isFinal)
+                        cipher.init(Cipher.ENCRYPT_MODE, keySpec, GCMParameterSpec(GCM_TAG_BYTES * 8, nonce))
+                        cipher.updateAAD(aad)
+                        val enc = cipher.doFinal(buffer, 0, pendingLen)
+                        writeFully(channel, ByteBuffer.wrap(enc), writeOffset)
+                        writeOffset += enc.size
+
+                        chunkIndex++
+                        onProgress?.invoke(totalPlaintext)
+
+                        if (isFinal) break
+                        System.arraycopy(nextBuffer, 0, buffer, 0, nextLen)
+                        pendingLen = nextLen
+                    }
+                }
+
+                val headerBytes = buildHeaderBytes(chunkSize, baseNonce, totalPlaintext)
+                writeFully(channel, ByteBuffer.wrap(headerBytes), 0L)
+                channel.force(true)
+            }
+        }
+
+        val shaHex = digest.digest().joinToString("") { "%02x".format(it) }
+        return EncryptResult(totalPlaintext, shaHex)
+    }
+
     fun readHeader(encryptedFile: File): Header {
         RandomAccessFile(encryptedFile, "r").use { raf ->
-            return readHeaderFromRaf(raf)
+            return readHeaderFromChannel(raf.channel)
+        }
+    }
+
+    fun readHeaderFromSafUri(context: Context, docUri: Uri): Header {
+        val pfd = context.contentResolver.openFileDescriptor(docUri, "r")
+            ?: error("Vanjska datoteka nije dostupna")
+        return pfd.use { d ->
+            FileInputStream(d.fileDescriptor).channel.use { ch ->
+                readHeaderFromChannel(ch)
+            }
         }
     }
 
@@ -176,15 +224,32 @@ object ChunkedAesGcmFile {
     }
 
     fun openRandomAccessReader(encryptedFile: File, fileKey: ByteArray): RandomAccessReader {
-        return RandomAccessReader(encryptedFile, fileKey)
+        val raf = RandomAccessFile(encryptedFile, "r")
+        return RandomAccessReader(
+            channel = raf.channel,
+            ownerCloseable = raf,
+            fileKey = fileKey
+        )
+    }
+
+    fun openRandomAccessReader(pfd: ParcelFileDescriptor, fileKey: ByteArray): RandomAccessReader {
+        val fis = FileInputStream(pfd.fileDescriptor)
+        return RandomAccessReader(
+            channel = fis.channel,
+            ownerCloseable = Closeable {
+                runCatching { fis.close() }
+                runCatching { pfd.close() }
+            },
+            fileKey = fileKey
+        )
     }
 
     class RandomAccessReader(
-        encryptedFile: File,
+        private val channel: FileChannel,
+        private val ownerCloseable: Closeable,
         fileKey: ByteArray
     ) : Closeable {
-        private val raf = RandomAccessFile(encryptedFile, "r")
-        private val header: Header = readHeaderFromRaf(raf)
+        private val header: Header = readHeaderFromChannel(channel)
         private val keySpec = SecretKeySpec(fileKey.copyOf(), "AES")
         private val totalChunks: Int =
             if (header.plaintextLength == 0L) 0
@@ -235,8 +300,7 @@ object ChunkedAesGcmFile {
             val fileOffset = HEADER_SIZE.toLong() + chunkIndex.toLong() * encryptedChunkStride
 
             val encBytes = ByteArray(expectedEncLen)
-            raf.seek(fileOffset)
-            raf.readFully(encBytes)
+            readFully(channel, ByteBuffer.wrap(encBytes), fileOffset)
 
             val nonce = buildChunkNonce(header.baseNonce, chunkIndex)
             val aad = buildChunkAad(chunkIndex, expectedPlainLen, isFinal)
@@ -255,21 +319,32 @@ object ChunkedAesGcmFile {
             VaultCrypto.wipe(cachedPlaintext)
             cachedPlaintext = ByteArray(0)
             cachedChunkIndex = -1
-            raf.close()
+            runCatching { channel.close() }
+            runCatching { ownerCloseable.close() }
         }
     }
 
-    private fun readHeaderFromRaf(raf: RandomAccessFile): Header {
-        require(raf.length() >= HEADER_SIZE) { "Datoteka je premala ili oštećena" }
+    private fun buildHeaderBytes(chunkSize: Int, baseNonce: ByteArray, totalPlaintext: Long): ByteArray =
+        ByteBuffer.allocate(HEADER_SIZE)
+            .put(MAGIC)
+            .put(VERSION)
+            .put(0.toByte())
+            .putInt(chunkSize)
+            .put(baseNonce)
+            .putLong(totalPlaintext)
+            .put(ByteArray(6))
+            .array()
+
+    private fun readHeaderFromChannel(channel: FileChannel): Header {
+        require(channel.size() >= HEADER_SIZE) { "Datoteka je premala ili oštećena" }
         val hdr = ByteArray(HEADER_SIZE)
-        raf.seek(0)
-        raf.readFully(hdr)
+        readFully(channel, ByteBuffer.wrap(hdr), 0L)
         val buf = ByteBuffer.wrap(hdr)
         val magic = ByteArray(4).also { buf.get(it) }
         require(magic.contentEquals(MAGIC)) { "Nepoznat format enkriptirane datoteke" }
         val version = buf.get()
         require(version == VERSION) { "Nepodržana verzija formata: $version" }
-        buf.get() // flags
+        buf.get()
         val chunkSize = buf.int
         require(chunkSize in 4096..1_048_576) { "Neispravna veličina bloka: $chunkSize" }
         val baseNonce = ByteArray(8).also { buf.get(it) }
@@ -278,22 +353,34 @@ object ChunkedAesGcmFile {
         return Header(chunkSize, baseNonce, plaintextLength)
     }
 
-    private fun buildChunkNonce(baseNonce: ByteArray, chunkIndex: Int): ByteArray {
-        return ByteBuffer.allocate(12)
-            .put(baseNonce)
-            .putInt(chunkIndex)
-            .array()
+    private fun readFully(channel: FileChannel, buf: ByteBuffer, startOffset: Long) {
+        var pos = startOffset
+        while (buf.hasRemaining()) {
+            val r = channel.read(buf, pos)
+            if (r == -1) throw java.io.EOFException("Neočekivan kraj enkriptirane datoteke")
+            pos += r
+        }
     }
 
-    private fun buildChunkAad(chunkIndex: Int, chunkPlainLen: Int, isFinal: Boolean): ByteArray {
-        return ByteBuffer.allocate(4 + 1 + 4 + 4 + 1)
+    private fun writeFully(channel: FileChannel, buf: ByteBuffer, startOffset: Long) {
+        var pos = startOffset
+        while (buf.hasRemaining()) {
+            val w = channel.write(buf, pos)
+            pos += w
+        }
+    }
+
+    private fun buildChunkNonce(baseNonce: ByteArray, chunkIndex: Int): ByteArray =
+        ByteBuffer.allocate(12).put(baseNonce).putInt(chunkIndex).array()
+
+    private fun buildChunkAad(chunkIndex: Int, chunkPlainLen: Int, isFinal: Boolean): ByteArray =
+        ByteBuffer.allocate(4 + 1 + 4 + 4 + 1)
             .put(MAGIC)
             .put(VERSION)
             .putInt(chunkIndex)
             .putInt(chunkPlainLen)
             .put(if (isFinal) 1.toByte() else 0.toByte())
             .array()
-    }
 
     private fun readFullChunk(input: InputStream, buffer: ByteArray): Int {
         var total = 0

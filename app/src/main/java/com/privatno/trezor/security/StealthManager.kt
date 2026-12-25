@@ -53,16 +53,16 @@ object SafeShareCleaner {
         if (!nomedia.exists()) nomedia.createNewFile()
     }
 
-    fun cleanAllTransientCaches(context: Context) {
-        safeShareDir(context).listFiles()?.forEach { it.delete() }
-        camTempDir(context).listFiles()?.filter { it.name != ".nomedia" }?.forEach { it.delete() }
-        audioTempDir(context).listFiles()?.filter { it.name != ".nomedia" }?.forEach { it.delete() }
+    fun cleanAllTransientCaches(context: Context, shred: Boolean = true) {
+        safeShareDir(context).listFiles()?.forEach { SecureFileShredder.shredAndDelete(it, shred) }
+        camTempDir(context).listFiles()?.filter { it.name != ".nomedia" }?.forEach { SecureFileShredder.shredAndDelete(it, shred) }
+        audioTempDir(context).listFiles()?.filter { it.name != ".nomedia" }?.forEach { SecureFileShredder.shredAndDelete(it, shred) }
     }
 
-    fun cleanOldSafeShareFiles(context: Context, maxAgeMs: Long = 300_000L) {
+    fun cleanOldSafeShareFiles(context: Context, maxAgeMs: Long = 300_000L, shred: Boolean = true) {
         val cutoff = System.currentTimeMillis() - maxAgeMs
         safeShareDir(context).listFiles()?.forEach { file ->
-            if (file.lastModified() < cutoff) file.delete()
+            if (file.lastModified() < cutoff) SecureFileShredder.shredAndDelete(file, shred)
         }
     }
 }

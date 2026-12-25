@@ -1,6 +1,7 @@
 package com.privatno.trezor
 
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.compose.setContent
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -46,9 +47,11 @@ import com.privatno.trezor.ui.camera.SecretCameraScreen
 import com.privatno.trezor.ui.lock.CalculatorLockScreen
 import com.privatno.trezor.ui.lock.OnboardingScreen
 import com.privatno.trezor.ui.lock.PinLockScreen
+import com.privatno.trezor.ui.media.CollageScreen
 import com.privatno.trezor.ui.media.MediaScreen
 import com.privatno.trezor.ui.media.MediaViewerScreen
 import com.privatno.trezor.ui.media.PrivacyEditorScreen
+import com.privatno.trezor.ui.media.StorageCleanerScreen
 import com.privatno.trezor.ui.media.VideoPlayerScreen
 import com.privatno.trezor.ui.partners.PartnerDetailScreen
 import com.privatno.trezor.ui.partners.PartnersScreen
@@ -57,6 +60,9 @@ import com.privatno.trezor.ui.settings.SettingsScreen
 import com.privatno.trezor.ui.sexting.SextingScreen
 import com.privatno.trezor.ui.theme.PrivatnoTrezorTheme
 import com.privatno.trezor.ui.theme.VaultColors
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 
 private data class BottomNavTab(
@@ -78,6 +84,11 @@ class MainActivity : FragmentActivity() {
     private val app by lazy { application as VaultApp }
     private lateinit var panicSensor: PanicSensorManager
 
+    // #28 Volume-button okidač za Tajnu kameru
+    @Volatile
+    private var isSecretCameraOpen = false
+    private val _volumeShutterEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -85,7 +96,9 @@ class MainActivity : FragmentActivity() {
 
         panicSensor = PanicSensorManager(this) {
             runOnUiThread {
+                val minimize = app.sessionManager.settings.value.panicMinimizeToHome
                 app.lockVaultImmediately()
+                if (minimize) moveTaskToBack(true)
             }
         }
 
@@ -94,10 +107,17 @@ class MainActivity : FragmentActivity() {
                 val sessionState by app.sessionManager.sessionState.collectAsState()
                 val settings by app.sessionManager.settings.collectAsState()
 
-                // Face-Down Panic Lock aktivan je samo dok je trezor otključan i opcija uključena
-                val panicActive = sessionState is VaultSessionState.Unlocked && settings.panicLockEnabled
-                DisposableEffect(panicActive) {
-                    if (panicActive) panicSensor.start() else panicSensor.stop()
+                // Face-Down + Shake-to-Lock (#40) aktivni su samo dok je trezor otključan
+                val unlocked = sessionState is VaultSessionState.Unlocked
+                DisposableEffect(unlocked, settings.panicLockEnabled, settings.shakeToLockEnabled) {
+                    if (unlocked) {
+                        panicSensor.configure(
+                            faceDown = settings.panicLockEnabled,
+                            shake = settings.shakeToLockEnabled
+                        )
+                    } else {
+                        panicSensor.stop()
+                    }
                     onDispose { panicSensor.stop() }
                 }
 
@@ -161,6 +181,8 @@ class MainActivity : FragmentActivity() {
                         UnlockedVaultRoot(
                             app = app,
                             mode = state.mode,
+                            volumeShutterEvents = _volumeShutterEvents.asSharedFlow(),
+                            onSecretCameraActiveChanged = { isSecretCameraOpen = it },
                             onRequestEnableBiometric = { promptEnableBiometric() },
                             onLockNow = { app.lockVaultImmediately() },
                             onWindowSecurityChanged = { enabled ->
@@ -173,6 +195,14 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (isSecretCameraOpen && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            _volumeShutterEvents.tryEmit(Unit)
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
     override fun onPause() {
         super.onPause()
         panicSensor.stop()
@@ -181,8 +211,9 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         val unlocked = app.sessionManager.sessionState.value is VaultSessionState.Unlocked
-        if (unlocked && app.sessionManager.settings.value.panicLockEnabled) {
-            panicSensor.start()
+        val s = app.sessionManager.settings.value
+        if (unlocked && (s.panicLockEnabled || s.shakeToLockEnabled)) {
+            panicSensor.configure(s.panicLockEnabled, s.shakeToLockEnabled)
         }
     }
 
@@ -240,6 +271,8 @@ class MainActivity : FragmentActivity() {
 private fun UnlockedVaultRoot(
     app: VaultApp,
     mode: VaultMode,
+    volumeShutterEvents: SharedFlow<Unit>,
+    onSecretCameraActiveChanged: (Boolean) -> Unit,
     onRequestEnableBiometric: () -> Unit,
     onLockNow: () -> Unit,
     onWindowSecurityChanged: (Boolean) -> Unit
@@ -248,6 +281,10 @@ private fun UnlockedVaultRoot(
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
     val showBottomBar = currentRoute in mainTabs.map { it.route }
+
+    LaunchedEffect(currentRoute) {
+        onSecretCameraActiveChanged(currentRoute == "secret_camera")
+    }
 
     val unackIntruders by if (mode == VaultMode.REAL) {
         app.repository.observeUnacknowledgedIntruderCount().collectAsState(initial = 0)
@@ -275,9 +312,7 @@ private fun UnlockedVaultRoot(
                             },
                             icon = {
                                 if (tab.route == "tab_settings" && unackIntruders > 0) {
-                                    BadgedBox(
-                                        badge = { Badge { Text(unackIntruders.toString()) } }
-                                    ) {
+                                    BadgedBox(badge = { Badge { Text(unackIntruders.toString()) } }) {
                                         Icon(tab.icon, contentDescription = tab.label)
                                     }
                                 } else {
@@ -299,17 +334,16 @@ private fun UnlockedVaultRoot(
         }
     ) { innerPadding ->
         Box(modifier = if (showBottomBar) Modifier.padding(innerPadding) else Modifier) {
-            NavHost(
-                navController = navController,
-                startDestination = "tab_media"
-            ) {
+            NavHost(navController = navController, startDestination = "tab_media") {
                 composable("tab_media") {
                     MediaScreen(
                         repository = app.repository,
                         imageLoader = app.secureImageLoader,
                         onOpenImage = { id -> navController.navigate("viewer/$id") },
                         onOpenVideo = { id -> navController.navigate("video/$id") },
-                        onOpenSecretCamera = { navController.navigate("secret_camera") }
+                        onOpenSecretCamera = { navController.navigate("secret_camera") },
+                        onOpenStorageCleaner = { navController.navigate("storage_cleaner") },
+                        onOpenCollage = { ids -> navController.navigate("collage/${ids.joinToString(",")}") }
                     )
                 }
                 composable("tab_sexting") {
@@ -336,6 +370,25 @@ private fun UnlockedVaultRoot(
                         onOpenIntruderLog = { navController.navigate("intruder_log") },
                         onLockNow = onLockNow,
                         onWindowSecurityChanged = onWindowSecurityChanged
+                    )
+                }
+                composable("storage_cleaner") {
+                    StorageCleanerScreen(
+                        repository = app.repository,
+                        imageLoader = app.secureImageLoader,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+                composable(
+                    route = "collage/{idsCsv}",
+                    arguments = listOf(navArgument("idsCsv") { type = NavType.StringType })
+                ) { entry ->
+                    val ids = entry.arguments?.getString("idsCsv")
+                        ?.split(",")?.filter { it.isNotBlank() } ?: emptyList()
+                    CollageScreen(
+                        mediaIds = ids,
+                        repository = app.repository,
+                        onBack = { navController.popBackStack() }
                     )
                 }
                 composable(
@@ -376,6 +429,7 @@ private fun UnlockedVaultRoot(
                 composable("secret_camera") {
                     SecretCameraScreen(
                         repository = app.repository,
+                        volumeShutterEvents = volumeShutterEvents,
                         onBack = { navController.popBackStack() }
                     )
                 }

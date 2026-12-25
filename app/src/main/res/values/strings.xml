@@ -4,4 +4,5 @@
     <string name="alias_notes">Bilješke</string>
     <string name="alias_vault">Trezor</string>
     <string name="share_target_label">Spremi privatno</string>
+    <string name="widget_subtitle">Brzi izračun</string>
 </resources>

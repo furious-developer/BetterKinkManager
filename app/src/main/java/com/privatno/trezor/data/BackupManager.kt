@@ -288,10 +288,12 @@ object VaultBackupSerializer {
         sextingSetSteps: List<SextingSetStepEntity> = emptyList(),
         sextingSetSendLogs: List<SextingSetSendLogEntity> = emptyList(),
         kinkEntries: List<KinkEntryEntity> = emptyList(),
-        customPrompts: List<CustomPromptEntity> = emptyList()
+        customPrompts: List<CustomPromptEntity> = emptyList(),
+        smartPlaylists: List<SmartPlaylistEntity> = emptyList(),
+        adultAccounts: List<AdultAccountEntity> = emptyList()
     ): String {
         val root = JSONObject()
-        root.put("version", 2)
+        root.put("version", 3)
         root.put("exportedAt", System.currentTimeMillis())
 
         root.put("albums", JSONArray().apply {
@@ -311,6 +313,7 @@ object VaultBackupSerializer {
                     put("encryptedFileName", m.encryptedFileName)
                     put("encryptedThumbName", m.encryptedThumbName ?: JSONObject.NULL)
                     put("createdAt", m.createdAt); put("notes", m.notes)
+                    put("rating", m.rating)
                 })
             }
         })
@@ -340,6 +343,7 @@ object VaultBackupSerializer {
                     put("id", p.id); put("name", p.name); put("platform", p.platform)
                     put("preferences", p.preferences); put("boundaries", p.boundaries)
                     put("notes", p.notes); put("createdAt", p.createdAt)
+                    put("microCode", p.microCode)
                 })
             }
         })
@@ -404,6 +408,29 @@ object VaultBackupSerializer {
                 put(JSONObject().apply {
                     put("id", c.id); put("intensity", c.intensity); put("type", c.type)
                     put("text", c.text); put("createdAt", c.createdAt)
+                })
+            }
+        })
+
+        root.put("smartPlaylists", JSONArray().apply {
+            smartPlaylists.forEach { sp ->
+                put(JSONObject().apply {
+                    put("id", sp.id); put("name", sp.name); put("mediaTypeFilter", sp.mediaTypeFilter)
+                    put("requiredTag", sp.requiredTag); put("minDurationMin", sp.minDurationMin)
+                    put("minRating", sp.minRating); put("onlyUnwatched", sp.onlyUnwatched)
+                    put("onlyNeverShared", sp.onlyNeverShared); put("onlyFavorites", sp.onlyFavorites)
+                    put("createdAt", sp.createdAt)
+                })
+            }
+        })
+
+        root.put("adultAccounts", JSONArray().apply {
+            adultAccounts.forEach { acc ->
+                put(JSONObject().apply {
+                    put("id", acc.id); put("serviceName", acc.serviceName); put("username", acc.username)
+                    put("email", acc.email); put("password", acc.password); put("url", acc.url)
+                    put("recoveryCodes", acc.recoveryCodes); put("notes", acc.notes)
+                    put("isFavorite", acc.isFavorite); put("updatedAt", acc.updatedAt)
                 })
             }
         })

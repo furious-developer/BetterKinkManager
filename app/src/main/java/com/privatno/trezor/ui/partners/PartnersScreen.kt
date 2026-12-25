@@ -1,5 +1,6 @@
 package com.privatno.trezor.ui.partners
 
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,19 +26,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Tab
@@ -57,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
@@ -67,8 +73,10 @@ import com.privatno.trezor.data.KinkStatuses
 import com.privatno.trezor.data.MediaTypes
 import com.privatno.trezor.data.PartnerEntity
 import com.privatno.trezor.data.VaultRepository
+import com.privatno.trezor.data.VaultV3Helpers
 import com.privatno.trezor.media.EncryptedMediaKey
 import com.privatno.trezor.ui.theme.VaultColors
+import com.privatno.trezor.ui.theme.copySensitiveToClipboard
 import com.privatno.trezor.ui.theme.formatDateTime
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -100,6 +108,8 @@ fun PartnersScreen(
     var subTab by remember { mutableIntStateOf(0) } // 0 = Partneri, 1 = Moja Kink Matrica
     var showAddPartnerDialog by remember { mutableStateOf(false) }
     var showAddKinkDialog by remember { mutableStateOf(false) }
+    var showBoundaryCardDialog by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     Scaffold(
         containerColor = VaultColors.BgPrimary,
@@ -174,35 +184,101 @@ fun PartnersScreen(
                     }
                 }
             } else {
-                // Moja Kink Matrica (SELF)
-                KinkMatrixSection(
-                    ownerId = KinkOwners.SELF,
-                    entries = myKinks,
-                    onCycleStatus = { entry ->
-                        scope.launch {
-                            repository.upsertKinkEntry(
-                                entry.copy(status = nextKinkStatus(entry.status), updatedAt = System.currentTimeMillis())
-                            )
+                // Moja Kink Matrica (SELF) + #38 Kartica pravila / granica
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (myKinks.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = { showBoundaryCardDialog = true },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            Icon(Icons.Outlined.Share, contentDescription = null)
+                            Spacer(Modifier.height(0.dp).padding(end = 6.dp))
+                            Text("Generiraj karticu pravila i granica (#38)")
                         }
-                    },
-                    onQuickAddPreset = { cat, name ->
-                        scope.launch {
-                            repository.upsertKinkEntry(
-                                KinkEntryEntity(
-                                    id = UUID.randomUUID().toString(),
-                                    ownerId = KinkOwners.SELF,
-                                    kinkName = name,
-                                    category = cat,
-                                    status = KinkStatuses.YES,
-                                    updatedAt = System.currentTimeMillis()
+                    }
+                    KinkMatrixSection(
+                        ownerId = KinkOwners.SELF,
+                        entries = myKinks,
+                        onCycleStatus = { entry ->
+                            scope.launch {
+                                repository.upsertKinkEntry(
+                                    entry.copy(status = nextKinkStatus(entry.status), updatedAt = System.currentTimeMillis())
                                 )
-                            )
-                        }
-                    },
-                    onDelete = { id -> scope.launch { repository.deleteKinkEntry(id) } }
-                )
+                            }
+                        },
+                        onQuickAddPreset = { cat, name ->
+                            scope.launch {
+                                repository.upsertKinkEntry(
+                                    KinkEntryEntity(
+                                        id = UUID.randomUUID().toString(),
+                                        ownerId = KinkOwners.SELF,
+                                        kinkName = name,
+                                        category = cat,
+                                        status = KinkStatuses.YES,
+                                        updatedAt = System.currentTimeMillis()
+                                    )
+                                )
+                            }
+                        },
+                        onDelete = { id -> scope.launch { repository.deleteKinkEntry(id) } }
+                    )
+                }
             }
         }
+    }
+
+    // #38 Dijalog za karticu pravila i granica
+    if (showBoundaryCardDialog) {
+        var includeMaybe by remember { mutableStateOf(true) }
+        val cardText = remember(myKinks, includeMaybe) {
+            VaultV3Helpers.generateBoundaryCard(myKinks, includeMaybe = includeMaybe)
+        }
+        AlertDialog(
+            onDismissRequest = { showBoundaryCardDialog = false },
+            containerColor = VaultColors.Surface,
+            title = { Text("Kartica pravila i granica") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = includeMaybe, onCheckedChange = { includeMaybe = it })
+                        Text("Uključi 'MOŽDA' stavke", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(VaultColors.SurfaceElevated)
+                            .padding(12.dp)
+                    ) {
+                        Text(cardText, style = MaterialTheme.typography.bodyMedium, color = VaultColors.TextPrimary)
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = {
+                        copySensitiveToClipboard(context, "Kartica granica", cardText, repository.sessionManager.settings.value.clipboardAutoWipeSeconds)
+                        showBoundaryCardDialog = false
+                    }) {
+                        Icon(Icons.Outlined.ContentCopy, contentDescription = null)
+                        Text(" Kopiraj")
+                    }
+                    Button(
+                        onClick = {
+                            repository.sessionManager.markShareGraceWindow(90_000L)
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, cardText)
+                            }
+                            context.startActivity(Intent.createChooser(send, "Podijeli karticu granica"))
+                            showBoundaryCardDialog = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = VaultColors.AccentBright, contentColor = VaultColors.BgPrimary)
+                    ) { Text("Podijeli") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { showBoundaryCardDialog = false }) { Text("Zatvori") } }
+        )
     }
 
     if (showAddPartnerDialog) {
@@ -585,6 +661,7 @@ private fun PartnerEditorDialog(
 ) {
     var name by remember(existing) { mutableStateOf(existing?.name ?: "") }
     var platform by remember(existing) { mutableStateOf(existing?.platform ?: "") }
+    var microCode by remember(existing) { mutableStateOf(existing?.microCode ?: "") }
     var preferences by remember(existing) { mutableStateOf(existing?.preferences ?: "") }
     var boundaries by remember(existing) { mutableStateOf(existing?.boundaries ?: "") }
     var notes by remember(existing) { mutableStateOf(existing?.notes ?: "") }
@@ -597,6 +674,7 @@ private fun PartnerEditorDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Ime / Nadimak") }, singleLine = true)
                 OutlinedTextField(value = platform, onValueChange = { platform = it }, label = { Text("Platforma (Telegram, WhatsApp, Snap...)") }, singleLine = true)
+                OutlinedTextField(value = microCode, onValueChange = { if (it.length <= 6) microCode = it.uppercase() }, label = { Text("Micro-ID kod za žig (npr. P01, opcionalno)") }, singleLine = true)
                 OutlinedTextField(value = preferences, onValueChange = { preferences = it }, label = { Text("Što voli / preferencije") }, minLines = 2)
                 OutlinedTextField(value = boundaries, onValueChange = { boundaries = it }, label = { Text("Granice / ne slati") }, singleLine = true)
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Bilješke") }, minLines = 2)
@@ -610,7 +688,8 @@ private fun PartnerEditorDialog(
                             PartnerEntity(
                                 existing?.id ?: UUID.randomUUID().toString(),
                                 name.trim(), platform.trim(), preferences.trim(), boundaries.trim(), notes.trim(),
-                                existing?.createdAt ?: System.currentTimeMillis()
+                                existing?.createdAt ?: System.currentTimeMillis(),
+                                microCode.trim()
                             )
                         )
                     }

@@ -43,6 +43,8 @@ data class VaultSettingsData(
     val stealthCalculatorEnabled: Boolean = true,
     val flagSecureEnabled: Boolean = true,
     val panicLockEnabled: Boolean = true,
+    val shakeToLockEnabled: Boolean = false,
+    val panicMinimizeToHome: Boolean = false,
     val biometricEnabled: Boolean = false,
     val intruderPhotoEnabled: Boolean = false,
     val hasDecoyPin: Boolean = false,
@@ -50,7 +52,11 @@ data class VaultSettingsData(
     val launcherIdentity: LauncherIdentity = LauncherIdentity.CALCULATOR,
     val autoWipeEnabled: Boolean = false,
     val autoWipeMaxAttempts: Int = 10,
-    val clipboardAutoWipeSeconds: Int = 30
+    val clipboardAutoWipeSeconds: Int = 30,
+    val muteStartVideos: Boolean = false,
+    val secureShredEnabled: Boolean = true,
+    val externalStorageTreeUri: String? = null,
+    val importVideosToExternal: Boolean = false
 )
 
 /**
@@ -230,10 +236,15 @@ class SessionKeyManager(private val context: Context) {
      */
     @Synchronized
     fun performEmergencyAutoWipe() {
+        val shred = _settings.value.secureShredEnabled
         lock()
         context.deleteDatabase("real_vault.db")
-        File(context.filesDir, "files_real").deleteRecursively()
-        File(context.filesDir, "intruder_dropbox").deleteRecursively()
+        File(context.filesDir, "files_real").walkBottomUp().forEach { f ->
+            if (f.isFile) SecureFileShredder.shredAndDelete(f, shred) else f.delete()
+        }
+        File(context.filesDir, "intruder_dropbox").walkBottomUp().forEach { f ->
+            if (f.isFile) SecureFileShredder.shredAndDelete(f, shred) else f.delete()
+        }
         SafeShareCleaner.cleanAllTransientCaches(context)
         runCatching {
             val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -243,9 +254,8 @@ class SessionKeyManager(private val context: Context) {
         if (metaFile.exists()) {
             val json = runCatching { JSONObject(metaFile.readText()) }.getOrNull()
             val hasDecoy = json != null && json.has("decoySalt") && json.has("decoyWrappedDek")
-            if (hasDecoy && json != null) {
-                // Prepiši real ključ nasumičnim šumom tako da Decoy i dalje normalno radi
-                json.put("realSalt", b64Encode(VaultCrypto.generateRandomBytes(32)))
+            if (hasDecoy) {
+                json!!.put("realSalt", b64Encode(VaultCrypto.generateRandomBytes(32)))
                 json.put("realWrappedDek", b64Encode(VaultCrypto.generateRandomBytes(60)))
                 json.remove("realWrappedRsaPriv")
                 json.remove("bioIv")
@@ -257,7 +267,7 @@ class SessionKeyManager(private val context: Context) {
                 _settings.value = loadSettingsInternal()
                 _sessionState.value = VaultSessionState.Locked
             } else {
-                metaFile.delete()
+                SecureFileShredder.shredAndDelete(metaFile, shred)
                 _settings.value = VaultSettingsData()
                 _sessionState.value = VaultSessionState.NeedsSetup
             }
@@ -436,12 +446,22 @@ class SessionKeyManager(private val context: Context) {
         json.put("stealthCalculatorEnabled", updated.stealthCalculatorEnabled)
         json.put("flagSecureEnabled", updated.flagSecureEnabled)
         json.put("panicLockEnabled", updated.panicLockEnabled)
+        json.put("shakeToLockEnabled", updated.shakeToLockEnabled)
+        json.put("panicMinimizeToHome", updated.panicMinimizeToHome)
         json.put("intruderPhotoEnabled", updated.intruderPhotoEnabled)
         json.put("autoLockSeconds", updated.autoLockSeconds)
         json.put("launcherIdentity", updated.launcherIdentity.name)
         json.put("autoWipeEnabled", updated.autoWipeEnabled)
         json.put("autoWipeMaxAttempts", updated.autoWipeMaxAttempts)
         json.put("clipboardAutoWipeSeconds", updated.clipboardAutoWipeSeconds)
+        json.put("muteStartVideos", updated.muteStartVideos)
+        json.put("secureShredEnabled", updated.secureShredEnabled)
+        if (updated.externalStorageTreeUri != null) {
+            json.put("externalStorageTreeUri", updated.externalStorageTreeUri)
+        } else {
+            json.remove("externalStorageTreeUri")
+        }
+        json.put("importVideosToExternal", updated.importVideosToExternal)
         writeMetaAtomic(json)
         _settings.value = loadSettingsInternal()
     }
@@ -498,6 +518,8 @@ class SessionKeyManager(private val context: Context) {
                 stealthCalculatorEnabled = json.optBoolean("stealthCalculatorEnabled", true),
                 flagSecureEnabled = json.optBoolean("flagSecureEnabled", true),
                 panicLockEnabled = json.optBoolean("panicLockEnabled", true),
+                shakeToLockEnabled = json.optBoolean("shakeToLockEnabled", false),
+                panicMinimizeToHome = json.optBoolean("panicMinimizeToHome", false),
                 biometricEnabled = json.optBoolean("biometricEnabled", false),
                 intruderPhotoEnabled = json.optBoolean("intruderPhotoEnabled", false),
                 hasDecoyPin = json.has("decoySalt") && json.has("decoyWrappedDek"),
@@ -505,7 +527,11 @@ class SessionKeyManager(private val context: Context) {
                 launcherIdentity = identity,
                 autoWipeEnabled = json.optBoolean("autoWipeEnabled", false),
                 autoWipeMaxAttempts = json.optInt("autoWipeMaxAttempts", 10),
-                clipboardAutoWipeSeconds = json.optInt("clipboardAutoWipeSeconds", 30)
+                clipboardAutoWipeSeconds = json.optInt("clipboardAutoWipeSeconds", 30),
+                muteStartVideos = json.optBoolean("muteStartVideos", false),
+                secureShredEnabled = json.optBoolean("secureShredEnabled", true),
+                externalStorageTreeUri = json.optString("externalStorageTreeUri", "").takeIf { it.isNotBlank() },
+                importVideosToExternal = json.optBoolean("importVideosToExternal", false)
             )
         }.getOrDefault(VaultSettingsData())
     }

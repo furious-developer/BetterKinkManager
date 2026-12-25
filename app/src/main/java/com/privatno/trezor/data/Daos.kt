@@ -60,6 +60,12 @@ interface MediaDao {
     @Query("UPDATE media_items SET encryptedThumbName = :thumbName WHERE id = :id")
     suspend fun updateThumbnail(id: String, thumbName: String?)
 
+    @Query("UPDATE media_items SET rating = :rating WHERE id = :id")
+    suspend fun updateRating(id: String, rating: Int)
+
+    @Query("UPDATE media_items SET storageLocation = :location, externalDocUri = :docUri WHERE id = :id")
+    suspend fun updateStorageLocation(id: String, location: String, docUri: String?)
+
     @Query("DELETE FROM media_items WHERE id = :id")
     suspend fun deleteById(id: String)
 
@@ -155,6 +161,9 @@ interface ShareLogDao {
 
     @Query("SELECT * FROM share_logs WHERE mediaItemId = :mediaItemId ORDER BY sharedAt DESC")
     fun observeForMedia(mediaItemId: String): Flow<List<ShareLogEntity>>
+
+    @Query("SELECT * FROM share_logs WHERE partnerId = :partnerId AND mediaItemId = :mediaItemId ORDER BY sharedAt DESC")
+    suspend fun getForPartnerAndMedia(partnerId: String, mediaItemId: String): List<ShareLogEntity>
 
     @Query("SELECT DISTINCT mediaItemId FROM share_logs")
     fun observeAllSharedMediaIds(): Flow<List<String>>
@@ -288,5 +297,40 @@ interface CustomPromptDao {
     suspend fun upsert(prompt: CustomPromptEntity)
 
     @Query("DELETE FROM custom_prompts WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+// --- v3.0 DAOs ---
+
+@Dao
+interface SmartPlaylistDao {
+    @Query("SELECT * FROM smart_playlists ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<SmartPlaylistEntity>>
+
+    @Query("SELECT * FROM smart_playlists ORDER BY createdAt DESC")
+    suspend fun getAllSnapshot(): List<SmartPlaylistEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(playlist: SmartPlaylistEntity)
+
+    @Query("DELETE FROM smart_playlists WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface AdultAccountDao {
+    @Query("SELECT * FROM adult_accounts ORDER BY isFavorite DESC, serviceName COLLATE NOCASE ASC")
+    fun observeAll(): Flow<List<AdultAccountEntity>>
+
+    @Query("SELECT * FROM adult_accounts ORDER BY updatedAt DESC")
+    suspend fun getAllSnapshot(): List<AdultAccountEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(account: AdultAccountEntity)
+
+    @Query("UPDATE adult_accounts SET isFavorite = :fav WHERE id = :id")
+    suspend fun updateFavorite(id: String, fav: Boolean)
+
+    @Query("DELETE FROM adult_accounts WHERE id = :id")
     suspend fun deleteById(id: String)
 }

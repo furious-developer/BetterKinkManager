@@ -117,7 +117,7 @@
             </intent-filter>
         </activity>
 
-        <!-- FileProvider isključivo za privremene bez-EXIF Safe Share slike -->
+        <!-- FileProvider isključivo za privremene bez-EXIF Safe Share slike/videe/audio -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.safeshare"
@@ -127,5 +127,30 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- Quick Settings pločica (#41) -->
+        <service
+            android:name=".security.VaultQuickTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_launcher_calculator"
+            android:label="@string/alias_calculator"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Neutralni Home-Screen Widget (#41) -->
+        <receiver
+            android:name=".security.NeutralWidgetProvider"
+            android:exported="true"
+            android:label="@string/alias_calculator">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/neutral_widget_info" />
+        </receiver>
     </application>
 </manifest>

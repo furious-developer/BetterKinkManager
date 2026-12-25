@@ -10,12 +10,9 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import com.privatno.trezor.data.VaultRepository
 import com.privatno.trezor.security.ChunkedAesGcmFile
+import kotlinx.coroutines.runBlocking
 import java.io.IOException
 
-/**
- * Android MediaDataSource za MediaMetadataRetriever — izvlači trajanje i kadrove iz enkriptiranih
- * videa izravno u RAM-u bez ijednog bajta na disku.
- */
 class EncryptedAndroidMediaDataSource(
     private val reader: ChunkedAesGcmFile.RandomAccessReader
 ) : MediaDataSource() {
@@ -34,8 +31,9 @@ class EncryptedAndroidMediaDataSource(
 }
 
 /**
- * Media3 ExoPlayer DataSource za O(1) random-access streaming velikih enkriptiranih filmova i audija.
- * URI format: `vault://file/<encryptedFileName>`
+ * Media3 ExoPlayer DataSource v3:
+ * Podržava i interne `.enc` datoteke (`vault://file/...`) i stavke po ID-u (`vault://media/<id>`)
+ * čime O(1) streama velike filmove izravno sa SD kartice / USB-C OTG sticka (#49)!
  */
 @OptIn(UnstableApi::class)
 class EncryptedExoDataSource(
@@ -44,6 +42,7 @@ class EncryptedExoDataSource(
 
     companion object {
         fun buildUri(encryptedFileName: String): Uri = Uri.parse("vault://file/$encryptedFileName")
+        fun buildMediaUri(mediaId: String): Uri = Uri.parse("vault://media/$mediaId")
     }
 
     private var uri: Uri? = null
@@ -55,14 +54,21 @@ class EncryptedExoDataSource(
     override fun open(dataSpec: DataSpec): Long {
         uri = dataSpec.uri
         transferInitializing(dataSpec)
-        val fileName = dataSpec.uri.path?.removePrefix("/")
-            ?.takeIf { it.isNotBlank() }
+
+        val host = dataSpec.uri.host
+        val path = dataSpec.uri.path?.removePrefix("/")?.takeIf { it.isNotBlank() }
             ?: throw IOException("Neispravan vault URI: ${dataSpec.uri}")
 
         val r = try {
-            repository.openRandomAccessReader(fileName)
+            if (host == "media") {
+                val item = runBlocking { repository.getMediaById(path) }
+                    ?: throw IOException("Medijska stavka nije pronađena")
+                repository.openRandomAccessReaderForItem(item)
+            } else {
+                repository.openRandomAccessReader(path)
+            }
         } catch (e: Exception) {
-            throw IOException("Nije moguće otvoriti enkriptiranu datoteku", e)
+            throw IOException("Nije moguće otvoriti enkriptiranu datoteku (provjeri je li vanjski stick spojen)", e)
         }
         reader = r
 

@@ -12,6 +12,11 @@ object MediaTypes {
     const val AUDIO = "AUDIO"
 }
 
+object StorageLocations {
+    const val INTERNAL = "INTERNAL"
+    const val EXTERNAL_SAF = "EXTERNAL_SAF"
+}
+
 object SextingCategories {
     const val TEMPLATE = "TEMPLATE"
     const val FANTASY = "FANTASY"
@@ -61,12 +66,18 @@ data class MediaItemEntity(
     val encryptedFileName: String,
     val encryptedThumbName: String? = null,
     val createdAt: Long,
-    val notes: String = ""
+    val notes: String = "",
+    // v3.0 polja (#4 ocjene, #49 SD/USB-C vanjska pohrana)
+    val rating: Int = 0,
+    val storageLocation: String = StorageLocations.INTERNAL,
+    val externalDocUri: String? = null
 ) {
     fun tagList(): List<String> = tagsCsv
         .split(",")
         .map { it.trim() }
         .filter { it.isNotEmpty() }
+
+    fun isExternal(): Boolean = storageLocation == StorageLocations.EXTERNAL_SAF && !externalDocUri.isNullOrBlank()
 }
 
 @Entity(
@@ -109,7 +120,9 @@ data class PartnerEntity(
     val preferences: String = "",
     val boundaries: String = "",
     val notes: String = "",
-    val createdAt: Long
+    val createdAt: Long,
+    // v3.0 (#35) kratki micro-ID kod za diskretne vodene žigove (npr. P01)
+    val microCode: String = ""
 )
 
 @Entity(
@@ -163,7 +176,7 @@ data class IntruderLogEntity(
     val acknowledged: Boolean = false
 )
 
-// --- v2.0 Entiteti: Sexting Setovi, Kink Matrica i Prilagođeni Izazovi ---
+// --- v2.0 Entiteti ---
 
 @Entity(tableName = "sexting_sets")
 data class SextingSetEntity(
@@ -228,10 +241,10 @@ data class SextingSetSendLogEntity(
 )
 data class KinkEntryEntity(
     @PrimaryKey val id: String,
-    val ownerId: String, // "SELF" ili partnerId
+    val ownerId: String,
     val kinkName: String,
     val category: String = "Općenito",
-    val status: String = KinkStatuses.MAYBE, // YES, MAYBE, NO
+    val status: String = KinkStatuses.MAYBE,
     val notes: String = "",
     val updatedAt: Long
 )
@@ -239,8 +252,38 @@ data class KinkEntryEntity(
 @Entity(tableName = "custom_prompts")
 data class CustomPromptEntity(
     @PrimaryKey val id: String,
-    val intensity: String, // SOFT, MEDIUM, WILD
-    val type: String, // PROMPT, DARE, QUESTION
+    val intensity: String,
+    val type: String,
     val text: String,
     val createdAt: Long
+)
+
+// --- v3.0 Entiteti: Smart Playlists (#24) & Enkriptirani 18+ Alt-Računi (#47) ---
+
+@Entity(tableName = "smart_playlists")
+data class SmartPlaylistEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val mediaTypeFilter: String = "ALL", // ALL, IMAGE, GIF, VIDEO
+    val requiredTag: String = "",
+    val minDurationMin: Int = 0,
+    val minRating: Int = 0,
+    val onlyUnwatched: Boolean = false,
+    val onlyNeverShared: Boolean = false,
+    val onlyFavorites: Boolean = false,
+    val createdAt: Long
+)
+
+@Entity(tableName = "adult_accounts")
+data class AdultAccountEntity(
+    @PrimaryKey val id: String,
+    val serviceName: String,
+    val username: String,
+    val email: String = "",
+    val password: String,
+    val url: String = "",
+    val recoveryCodes: String = "",
+    val notes: String = "",
+    val isFavorite: Boolean = false,
+    val updatedAt: Long
 )

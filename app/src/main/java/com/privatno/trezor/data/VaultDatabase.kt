@@ -22,9 +22,11 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         SextingSetStepEntity::class,
         SextingSetSendLogEntity::class,
         KinkEntryEntity::class,
-        CustomPromptEntity::class
+        CustomPromptEntity::class,
+        SmartPlaylistEntity::class,
+        AdultAccountEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class VaultDatabase : RoomDatabase() {
@@ -39,6 +41,8 @@ abstract class VaultDatabase : RoomDatabase() {
     abstract fun sextingSetDao(): SextingSetDao
     abstract fun kinkDao(): KinkDao
     abstract fun customPromptDao(): CustomPromptDao
+    abstract fun smartPlaylistDao(): SmartPlaylistDao
+    abstract fun adultAccountDao(): AdultAccountDao
 
     companion object {
         @Volatile
@@ -120,6 +124,51 @@ abstract class VaultDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `media_items` ADD COLUMN `rating` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `media_items` ADD COLUMN `storageLocation` TEXT NOT NULL DEFAULT 'INTERNAL'")
+                db.execSQL("ALTER TABLE `media_items` ADD COLUMN `externalDocUri` TEXT")
+                db.execSQL("ALTER TABLE `partners` ADD COLUMN `microCode` TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `smart_playlists` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `mediaTypeFilter` TEXT NOT NULL,
+                        `requiredTag` TEXT NOT NULL,
+                        `minDurationMin` INTEGER NOT NULL,
+                        `minRating` INTEGER NOT NULL,
+                        `onlyUnwatched` INTEGER NOT NULL,
+                        `onlyNeverShared` INTEGER NOT NULL,
+                        `onlyFavorites` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `adult_accounts` (
+                        `id` TEXT NOT NULL,
+                        `serviceName` TEXT NOT NULL,
+                        `username` TEXT NOT NULL,
+                        `email` TEXT NOT NULL,
+                        `password` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `recoveryCodes` TEXT NOT NULL,
+                        `notes` TEXT NOT NULL,
+                        `isFavorite` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun openEncrypted(
             context: Context,
             dbName: String,
@@ -140,7 +189,7 @@ abstract class VaultDatabase : RoomDatabase() {
                 dbName
             )
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
         }
     }
