@@ -9,17 +9,23 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface MediaDao {
-    @Query("SELECT * FROM media_items ORDER BY createdAt DESC")
+    @Query("SELECT * FROM media_items WHERE deletedAt IS NULL ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<MediaItemEntity>>
 
-    @Query("SELECT * FROM media_items WHERE type != 'AUDIO' ORDER BY createdAt DESC")
+    @Query("SELECT * FROM media_items WHERE deletedAt IS NULL AND type != 'AUDIO' ORDER BY createdAt DESC")
     fun observeVisualMedia(): Flow<List<MediaItemEntity>>
 
-    @Query("SELECT * FROM media_items WHERE type = 'VIDEO' ORDER BY createdAt DESC")
+    @Query("SELECT * FROM media_items WHERE deletedAt IS NULL AND type = 'VIDEO' ORDER BY createdAt DESC")
     fun observeVideos(): Flow<List<MediaItemEntity>>
 
-    @Query("SELECT * FROM media_items WHERE type = 'AUDIO' ORDER BY createdAt DESC")
+    @Query("SELECT * FROM media_items WHERE deletedAt IS NULL AND type = 'AUDIO' ORDER BY createdAt DESC")
     fun observeAudio(): Flow<List<MediaItemEntity>>
+
+    @Query("SELECT * FROM media_items WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
+    fun observeTrashed(): Flow<List<MediaItemEntity>>
+
+    @Query("SELECT * FROM media_items WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
+    suspend fun getTrashedSnapshot(): List<MediaItemEntity>
 
     @Query("SELECT * FROM media_items WHERE id = :id LIMIT 1")
     fun observeById(id: String): Flow<MediaItemEntity?>
@@ -27,13 +33,19 @@ interface MediaDao {
     @Query("SELECT * FROM media_items WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): MediaItemEntity?
 
-    @Query("SELECT * FROM media_items ORDER BY createdAt DESC")
+    @Query("SELECT * FROM media_items WHERE deletedAt IS NULL ORDER BY createdAt DESC")
     suspend fun getAllSnapshot(): List<MediaItemEntity>
 
-    @Query("SELECT * FROM media_items WHERE contentHash = :hash AND contentHash != '' LIMIT 1")
+    @Query("SELECT * FROM media_items ORDER BY createdAt DESC")
+    suspend fun getAllIncludingTrashedSnapshot(): List<MediaItemEntity>
+
+    @Query("SELECT * FROM media_items WHERE contentHash = :hash AND contentHash != '' AND deletedAt IS NULL LIMIT 1")
     suspend fun findByHash(hash: String): MediaItemEntity?
 
-    @Query("SELECT * FROM media_items WHERE type = 'VIDEO' ORDER BY RANDOM() LIMIT 1")
+    @Query("SELECT * FROM media_items WHERE contentHash = :hash AND contentHash != '' LIMIT 1")
+    suspend fun findByHashIncludingTrash(hash: String): MediaItemEntity?
+
+    @Query("SELECT * FROM media_items WHERE deletedAt IS NULL AND type = 'VIDEO' ORDER BY RANDOM() LIMIT 1")
     suspend fun getRandomVideo(): MediaItemEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -69,7 +81,13 @@ interface MediaDao {
     @Query("UPDATE media_items SET dHash = :dHash WHERE id = :id")
     suspend fun updateDHash(id: String, dHash: Long)
 
-    @Query("SELECT * FROM media_items WHERE type = 'VIDEO' AND lastPositionMs > 3000 ORDER BY createdAt DESC LIMIT 1")
+    @Query("UPDATE media_items SET deletedAt = :deletedAt WHERE id = :id")
+    suspend fun softDelete(id: String, deletedAt: Long)
+
+    @Query("UPDATE media_items SET deletedAt = NULL WHERE id = :id")
+    suspend fun restoreFromTrash(id: String)
+
+    @Query("SELECT * FROM media_items WHERE deletedAt IS NULL AND type = 'VIDEO' AND lastPositionMs > 3000 ORDER BY createdAt DESC LIMIT 1")
     suspend fun getLastWatchedVideo(): MediaItemEntity?
 
     @Query("DELETE FROM media_items WHERE id = :id")
@@ -116,6 +134,9 @@ interface AlbumDao {
 
     @Query("UPDATE albums SET isHidden = :hidden WHERE id = :id")
     suspend fun updateHidden(id: String, hidden: Boolean)
+
+    @Query("UPDATE albums SET coverMediaId = :coverMediaId WHERE id = :id")
+    suspend fun updateCover(id: String, coverMediaId: String?)
 
     @Query("DELETE FROM albums WHERE id = :id")
     suspend fun deleteById(id: String)

@@ -63,7 +63,12 @@ data class VaultSettingsData(
     val travelModeEnabled: Boolean = false,
     val videoSeekStepSeconds: Int = 10,
     val videoJumpToAction: Boolean = false,
-    val lastBackupTimestampMs: Long = 0L
+    val lastBackupTimestampMs: Long = 0L,
+    // v5.0 postavke
+    val gridColumns: Int = 3,
+    val backgroundAudioPlayback: Boolean = false,
+    val trashRetentionDays: Int = 30,
+    val hasAlbumPin: Boolean = false
 )
 
 /**
@@ -89,6 +94,14 @@ class SessionKeyManager(private val context: Context) {
     @Volatile private var activeMode: VaultMode? = null
     @Volatile private var shareGraceUntilMs: Long = 0L
     private val activeProtectedWork = AtomicInteger(0)
+    @Volatile private var backgroundMediaPlaying: Boolean = false
+
+    fun setBackgroundMediaPlaying(playing: Boolean) {
+        backgroundMediaPlaying = playing
+    }
+
+    fun isBackgroundAudioProtected(): Boolean =
+        backgroundMediaPlaying && _settings.value.backgroundAudioPlayback
 
     fun isInitialized(): Boolean = metaFile.exists()
     fun currentMode(): VaultMode? = activeMode
@@ -160,9 +173,12 @@ class SessionKeyManager(private val context: Context) {
             val wrappedRsaPriv = VaultCrypto.aesGcmEncrypt(dek, rsaPrivBytes)
 
             val json = JSONObject().apply {
-                put("version", 2)
+                put("version", 3)
                 put("realSalt", b64Encode(salt))
                 put("realWrappedDek", b64Encode(wrappedDek))
+                // #14 Plausible deniability: uvijek zapiši nasumični decoy blok iste veličine da se izvana ne vidi postoji li Decoy PIN!
+                put("decoySalt", b64Encode(VaultCrypto.generateRandomBytes(VaultCrypto.SALT_SIZE_BYTES)))
+                put("decoyWrappedDek", b64Encode(VaultCrypto.generateRandomBytes(wrappedDek.size)))
                 put("rsaPublicKey", b64Encode(rsaPubBytes))
                 put("realWrappedRsaPriv", b64Encode(wrappedRsaPriv))
                 put("stealthCalculatorEnabled", stealthCalculator)
@@ -437,6 +453,11 @@ class SessionKeyManager(private val context: Context) {
             val wrapped = VaultCrypto.aesGcmEncrypt(decoyKek, decoyDek)
             json.put("decoySalt", b64Encode(decoySalt))
             json.put("decoyWrappedDek", b64Encode(wrapped))
+            // #14 Šifrirana oznaka da Decoy postoji (vidljiva samo kad je otključan REAL trezor)
+            activeDek?.let { rk ->
+                val flagBlob = VaultCrypto.aesGcmEncrypt(rk, "DECOY_ON".toByteArray(Charsets.UTF_8))
+                json.put("metaSeal", b64Encode(flagBlob))
+            }
             writeMetaAtomic(json)
             _settings.value = loadSettingsInternal()
             true
@@ -449,12 +470,76 @@ class SessionKeyManager(private val context: Context) {
     fun removeDecoyPin() {
         if (activeMode != VaultMode.REAL || !metaFile.exists()) return
         val json = JSONObject(metaFile.readText())
-        json.remove("decoySalt")
-        json.remove("decoyWrappedDek")
+        // #14 Plausible deniability: zamijeni nasumičnim bajtovima iste veličine umjesto brisanja ključeva
+        val realWrappedSize = runCatching { b64Decode(json.getString("realWrappedDek")).size }.getOrDefault(60)
+        json.put("decoySalt", b64Encode(VaultCrypto.generateRandomBytes(VaultCrypto.SALT_SIZE_BYTES)))
+        json.put("decoyWrappedDek", b64Encode(VaultCrypto.generateRandomBytes(realWrappedSize)))
+        json.remove("metaSeal")
         writeMetaAtomic(json)
         context.deleteDatabase("decoy_vault.db")
         File(context.filesDir, "files_decoy").deleteRecursively()
         _settings.value = loadSettingsInternal()
+    }
+
+    // #12 Zaseban PIN za zaključane albume (neovisan o glavnom PIN-u)
+    @Synchronized
+    fun setAlbumPin(albumPin: String): Boolean {
+        if (activeMode != VaultMode.REAL || !metaFile.exists()) return false
+        if (albumPin.length !in 4..12 || !albumPin.all { it.isDigit() }) return false
+        val salt = VaultCrypto.generateRandomBytes(VaultCrypto.SALT_SIZE_BYTES)
+        val hash = VaultCrypto.deriveKekFromPin(albumPin.toCharArray(), salt, iterations = 120_000)
+        return try {
+            val json = JSONObject(metaFile.readText())
+            json.put("albumPinSalt", b64Encode(salt))
+            json.put("albumPinHash", b64Encode(hash))
+            writeMetaAtomic(json)
+            _settings.value = loadSettingsInternal()
+            true
+        } finally {
+            VaultCrypto.wipe(hash)
+        }
+    }
+
+    @Synchronized
+    fun clearAlbumPin() {
+        if (activeMode != VaultMode.REAL || !metaFile.exists()) return
+        val json = JSONObject(metaFile.readText())
+        json.remove("albumPinSalt")
+        json.remove("albumPinHash")
+        writeMetaAtomic(json)
+        _settings.value = loadSettingsInternal()
+    }
+
+    fun verifyAlbumPin(candidatePin: String): Boolean {
+        if (!metaFile.exists() || candidatePin.length !in 4..12) return false
+        val json = runCatching { JSONObject(metaFile.readText()) }.getOrNull() ?: return false
+        if (json.has("albumPinSalt") && json.has("albumPinHash")) {
+            val salt = b64Decode(json.getString("albumPinSalt"))
+            val expected = b64Decode(json.getString("albumPinHash"))
+            val derived = VaultCrypto.deriveKekFromPin(candidatePin.toCharArray(), salt, iterations = 120_000)
+            return try {
+                java.security.MessageDigest.isEqual(derived, expected)
+            } finally {
+                VaultCrypto.wipe(derived)
+            }
+        }
+        // Ako zaseban Album PIN nije postavljen, fallback na glavni PIN trezora
+        return verifyCurrentPinWithoutUnlocking(candidatePin)
+    }
+
+    private fun verifyCurrentPinWithoutUnlocking(pin: String): Boolean {
+        val json = runCatching { JSONObject(metaFile.readText()) }.getOrNull() ?: return false
+        val salt = runCatching { b64Decode(json.getString("realSalt")) }.getOrNull() ?: return false
+        val wrapped = runCatching { b64Decode(json.getString("realWrappedDek")) }.getOrNull() ?: return false
+        val kek = VaultCrypto.deriveKekFromPin(pin.toCharArray(), salt)
+        return try {
+            runCatching {
+                val dec = VaultCrypto.aesGcmDecrypt(kek, wrapped)
+                VaultCrypto.wipe(dec)
+            }.isSuccess
+        } finally {
+            VaultCrypto.wipe(kek)
+        }
     }
 
     @Synchronized
@@ -486,6 +571,9 @@ class SessionKeyManager(private val context: Context) {
         json.put("videoSeekStepSeconds", updated.videoSeekStepSeconds)
         json.put("videoJumpToAction", updated.videoJumpToAction)
         json.put("lastBackupTimestampMs", updated.lastBackupTimestampMs)
+        json.put("gridColumns", updated.gridColumns.coerceIn(2, 4))
+        json.put("backgroundAudioPlayback", updated.backgroundAudioPlayback)
+        json.put("trashRetentionDays", updated.trashRetentionDays.coerceIn(7, 90))
         writeMetaAtomic(json)
         _settings.value = loadSettingsInternal()
     }
@@ -508,6 +596,7 @@ class SessionKeyManager(private val context: Context) {
         activeFilesKey = VaultCrypto.hkdfSha256(dek, "file-key")
         activeRsaPrivateKey = rsaPriv
         activeMode = mode
+        _settings.value = loadSettingsInternal()
         _sessionState.value = VaultSessionState.Unlocked(mode)
     }
 
@@ -546,7 +635,7 @@ class SessionKeyManager(private val context: Context) {
                 panicMinimizeToHome = json.optBoolean("panicMinimizeToHome", false),
                 biometricEnabled = json.optBoolean("biometricEnabled", false),
                 intruderPhotoEnabled = json.optBoolean("intruderPhotoEnabled", false),
-                hasDecoyPin = json.has("decoySalt") && json.has("decoyWrappedDek"),
+                hasDecoyPin = detectHasDecoyPin(json),
                 autoLockSeconds = json.optInt("autoLockSeconds", 30),
                 launcherIdentity = identity,
                 autoWipeEnabled = json.optBoolean("autoWipeEnabled", false),
@@ -560,9 +649,25 @@ class SessionKeyManager(private val context: Context) {
                 travelModeEnabled = json.optBoolean("travelModeEnabled", false),
                 videoSeekStepSeconds = json.optInt("videoSeekStepSeconds", 10),
                 videoJumpToAction = json.optBoolean("videoJumpToAction", false),
-                lastBackupTimestampMs = json.optLong("lastBackupTimestampMs", 0L)
+                lastBackupTimestampMs = json.optLong("lastBackupTimestampMs", 0L),
+                gridColumns = json.optInt("gridColumns", 3).coerceIn(2, 4),
+                backgroundAudioPlayback = json.optBoolean("backgroundAudioPlayback", false),
+                trashRetentionDays = json.optInt("trashRetentionDays", 30).coerceIn(7, 90),
+                hasAlbumPin = json.has("albumPinSalt") && json.has("albumPinHash")
             )
         }.getOrDefault(VaultSettingsData())
+    }
+
+    private fun detectHasDecoyPin(json: JSONObject): Boolean {
+        val rk = activeDek
+        if (activeMode == VaultMode.REAL && rk != null && json.has("metaSeal")) {
+            return runCatching {
+                val plain = VaultCrypto.aesGcmDecrypt(rk, b64Decode(json.getString("metaSeal")))
+                String(plain, Charsets.UTF_8) == "DECOY_ON"
+            }.getOrDefault(false)
+        }
+        // Kompatibilnost s v2 meta fajlovima prije uvođenja metaSeal paddinga
+        return json.optInt("version", 2) < 3 && json.has("decoySalt") && json.has("decoyWrappedDek")
     }
 
     private fun writeMetaAtomic(json: JSONObject) {

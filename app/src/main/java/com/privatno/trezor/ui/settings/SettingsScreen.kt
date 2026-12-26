@@ -71,6 +71,7 @@ import coil.ImageLoader
 import coil.compose.AsyncImage
 import com.privatno.trezor.data.StorageStats
 import com.privatno.trezor.data.VaultRepository
+import com.privatno.trezor.data.VaultTransferManager
 import com.privatno.trezor.media.EncryptedMediaKey
 import com.privatno.trezor.security.LauncherIdentity
 import com.privatno.trezor.security.SafeShareCleaner
@@ -86,8 +87,10 @@ import kotlinx.coroutines.withContext
 @Composable
 fun SettingsScreen(
     repository: VaultRepository,
+    transferManager: VaultTransferManager,
     onRequestEnableBiometric: () -> Unit,
     onOpenIntruderLog: () -> Unit,
+    onOpenTrash: () -> Unit = {},
     onLockNow: () -> Unit,
     onWindowSecurityChanged: (Boolean) -> Unit
 ) {
@@ -97,16 +100,27 @@ fun SettingsScreen(
     val settings by repository.sessionManager.settings.collectAsState()
     val isRealMode = repository.sessionManager.currentMode() == VaultMode.REAL
     val unackIntruders by repository.observeUnacknowledgedIntruderCount().collectAsState(initial = 0)
+    val trashedItems by repository.observeTrashedMedia().collectAsState(initial = emptyList())
+    val activeTransfer by transferManager.progress.collectAsState()
+    val transferBanner by transferManager.lastBannerMessage.collectAsState()
 
     var storageStats by remember { mutableStateOf<StorageStats?>(null) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
-    var busyBackup by remember { mutableStateOf(false) }
+    val busyBackup = activeTransfer != null
 
     var showChangePinDialog by remember { mutableStateOf(false) }
     var showDecoyPinDialog by remember { mutableStateOf(false) }
+    var showAlbumPinDialog by remember { mutableStateOf(false) }
     var pendingExportUri by remember { mutableStateOf<Uri?>(null) }
     var pendingExportIncremental by remember { mutableStateOf(false) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingVerifyUri by remember { mutableStateOf<Uri?>(null) }
+
+    val verifyBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) pendingVerifyUri = uri
+    }
 
     val cameraPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -172,15 +186,17 @@ fun SettingsScreen(
             }
         }
 
-        if (statusMessage != null) {
+        val displayMsg = statusMessage ?: transferBanner
+        if (displayMsg != null) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .background(VaultColors.SurfaceElevated)
+                    .clickable { statusMessage = null; transferManager.clearBanner() }
                     .padding(12.dp)
             ) {
-                Text(statusMessage!!, color = VaultColors.AccentBright, style = MaterialTheme.typography.bodyMedium)
+                Text(displayMsg, color = VaultColors.AccentBright, style = MaterialTheme.typography.bodyMedium)
             }
         }
 
@@ -191,6 +207,14 @@ fun SettingsScreen(
                 subtitle = "Re-enkriptira samo master ključ (bez diranja videa)",
                 onClick = { showChangePinDialog = true }
             )
+
+            if (isRealMode) {
+                SettingsActionRow(
+                    title = if (settings.hasAlbumPin) "Zaseban PIN za albume (#12): AKTIVAN" else "Postavi zaseban PIN za zaključane albume (#12)",
+                    subtitle = "Ako je postavljen, zaključani albumi traže ovaj PIN umjesto glavnog PIN-a",
+                    onClick = { showAlbumPinDialog = true }
+                )
+            }
 
             if (isRealMode) {
                 SettingsToggleRow(
@@ -261,6 +285,21 @@ fun SettingsScreen(
                 onCheckedChange = { enabled ->
                     repository.sessionManager.updateSettings { it.copy(videoJumpToAction = enabled) }
                 }
+            )
+
+            SettingsToggleRow(
+                title = "Pozadinska audio reprodukcija (#10)",
+                subtitle = "Ne zaključava trezor dok slušaš ASMR/video zvuk sa zaključanim ekranom",
+                checked = settings.backgroundAudioPlayback,
+                onCheckedChange = { enabled ->
+                    repository.sessionManager.updateSettings { it.copy(backgroundAudioPlayback = enabled) }
+                }
+            )
+
+            SettingsActionRow(
+                title = "Koš za smeće (#3) — ${trashedItems.size} stavki",
+                subtitle = "Obrisane datoteke čuvaju se ${settings.trashRetentionDays} dana prije trajnog Shreddinga",
+                onClick = onOpenTrash
             )
 
             Text(
@@ -501,6 +540,16 @@ fun SettingsScreen(
                     Text("Brzi inkrementalni backup (samo novo od zadnjeg #42)")
                 }
             }
+            OutlinedButton(
+                onClick = {
+                    repository.sessionManager.markShareGraceWindow(300_000L)
+                    verifyBackupLauncher.launch(arrayOf("*/*"))
+                },
+                enabled = !busyBackup,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Provjeri integritet .mvault datoteke (#13)")
+            }
         }
 
         // 4.5 Vanjska SD kartica / USB-C OTG pohrana (#49) — samo u REAL modu
@@ -545,6 +594,13 @@ fun SettingsScreen(
                             repository.sessionManager.updateSettings { it.copy(importVideosToExternal = enabled) }
                         }
                     )
+                    OutlinedButton(
+                        enabled = !busyBackup && extConnected,
+                        onClick = { transferManager.startExternalSync() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("1-tap USB-C / SD Inkrementalni Sync (#13)")
+                    }
                 }
             }
         }
@@ -725,7 +781,7 @@ fun SettingsScreen(
         )
     }
 
-    // Dijalog za lozinku backup izvoza
+    // Dijalog za lozinku backup izvoza (#1 preko globalnog TransferManagera!)
     pendingExportUri?.let { uri ->
         BackupPasswordDialog(
             title = if (pendingExportIncremental) "Lozinka za inkrementalni backup (#42)" else "Lozinka za enkriptirani backup",
@@ -734,18 +790,7 @@ fun SettingsScreen(
             onConfirm = { password ->
                 val isInc = pendingExportIncremental
                 pendingExportUri = null
-                busyBackup = true
-                scope.launch {
-                    val res = repository.exportEncryptedBackup(uri, password, incrementalOnly = isInc)
-                    busyBackup = false
-                    statusMessage = res.fold(
-                        onSuccess = { cnt ->
-                            if (isInc) "Inkrementalni backup uspješno izvezen ($cnt novih/ažuriranih zapisa)."
-                            else "Backup uspješno izvezen ($cnt zapisa + sve datoteke)."
-                        },
-                        onFailure = { e -> "Greška pri izvozu: ${e.message}" }
-                    )
-                }
+                transferManager.startBackupExport(uri, password, incrementalOnly = isInc)
             }
         )
     }
@@ -758,15 +803,78 @@ fun SettingsScreen(
             onDismiss = { pendingImportUri = null },
             onConfirm = { password ->
                 pendingImportUri = null
-                busyBackup = true
-                scope.launch {
-                    val res = repository.importEncryptedBackup(uri, password)
-                    busyBackup = false
-                    storageStats = runCatching { repository.getStorageStats() }.getOrNull()
-                    statusMessage = res.fold(
-                        onSuccess = { cnt -> "Backup uspješno uvezen ($cnt zapisa)." },
-                        onFailure = { "Neispravna lozinka ili oštećena backup datoteka." }
+                transferManager.startBackupImport(uri, password)
+            }
+        )
+    }
+
+    // #13 Dijalog za verifikaciju .mvault backup datoteke bez uvoza
+    pendingVerifyUri?.let { uri ->
+        BackupPasswordDialog(
+            title = "Provjera .mvault backupa (#13)",
+            confirmLabel = "Provjeri integritet",
+            onDismiss = { pendingVerifyUri = null },
+            onConfirm = { password ->
+                pendingVerifyUri = null
+                transferManager.startBackupVerify(uri, password)
+            }
+        )
+    }
+
+    // #12 Dijalog za zaseban PIN zaključanih albuma
+    if (showAlbumPinDialog) {
+        var newAlbumPin by remember { mutableStateOf("") }
+        var err by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showAlbumPinDialog = false },
+            containerColor = VaultColors.Surface,
+            title = { Text("Zaseban PIN za albume (#12)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Postavi zaseban PIN (4–12 znamenki) za zaključane albume, odvojen od glavnog PIN-a trezora.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = VaultColors.TextSecondary
                     )
+                    OutlinedTextField(
+                        value = newAlbumPin,
+                        onValueChange = { if (it.length <= 12 && it.all(Char::isDigit)) { newAlbumPin = it; err = null } },
+                        label = { Text("Album PIN") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        singleLine = true
+                    )
+                    if (err != null) Text(err!!, color = VaultColors.Danger)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (newAlbumPin.length < 4) {
+                            err = "PIN mora imati barem 4 znamenke."
+                        } else {
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) { repository.sessionManager.setAlbumPin(newAlbumPin) }
+                                if (ok) {
+                                    statusMessage = "Zaseban Album PIN je postavljen."
+                                    showAlbumPinDialog = false
+                                } else err = "Nije moguće postaviti Album PIN."
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = VaultColors.AccentBright, contentColor = VaultColors.BgPrimary)
+                ) { Text("Spremi") }
+            },
+            dismissButton = {
+                Row {
+                    if (settings.hasAlbumPin) {
+                        TextButton(onClick = {
+                            repository.sessionManager.clearAlbumPin()
+                            statusMessage = "Zaseban Album PIN uklonjen (koristi se glavni PIN)."
+                            showAlbumPinDialog = false
+                        }) { Text("Ukloni", color = VaultColors.Danger) }
+                    }
+                    TextButton(onClick = { showAlbumPinDialog = false }) { Text("Odustani") }
                 }
             }
         )

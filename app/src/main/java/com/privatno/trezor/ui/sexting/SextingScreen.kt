@@ -66,6 +66,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -145,7 +146,7 @@ fun SextingScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val settings by repository.sessionManager.settings.collectAsState()
 
-    var subTab by remember { mutableIntStateOf(0) } // 0 = Poruke, 1 = Setovi, 2 = Kink Dice, 3 = Tihi Tajmer (#18)
+    var subTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Poruke, 1 = Setovi, 2 = Kink Dice, 3 = Tihi Tajmer (#18)
     val haptic = LocalHapticFeedback.current
 
     val notes by repository.observeSextingNotes().collectAsState(initial = emptyList())
@@ -753,7 +754,14 @@ fun SextingScreen(
                         }
                     }
                     OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Naslov") }, singleLine = true)
-                    OutlinedTextField(value = content, onValueChange = { content = it }, label = { Text("Tekst") }, minLines = 4)
+                    OutlinedTextField(value = content, onValueChange = { content = it }, label = { Text("Tekst (koristi {ime} za ime partnera)") }, minLines = 4)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = false,
+                            onClick = { content = if (content.isEmpty() || content.endsWith(" ")) "$content{ime}" else "$content {ime}" },
+                            label = { Text("+ Umetni {ime} (#16)") }
+                        )
+                    }
                     OutlinedTextField(value = tags, onValueChange = { tags = it }, label = { Text("Tagovi") }, singleLine = true)
                     if (allMedia.isNotEmpty()) {
                         Text("Priloži slike u priču (#58 — odabrano ${attachedIds.size}):", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)

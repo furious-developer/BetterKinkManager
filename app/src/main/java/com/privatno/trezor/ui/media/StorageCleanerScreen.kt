@@ -23,8 +23,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.SdStorage
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -52,8 +55,9 @@ import coil.ImageLoader
 import coil.compose.AsyncImage
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.runtime.LaunchedEffect
-import com.privatno.trezor.data.PerceptualHash
 import com.privatno.trezor.data.MediaTypes
+import com.privatno.trezor.data.OrphanFileInfo
+import com.privatno.trezor.data.PerceptualHash
 import com.privatno.trezor.data.VaultRepository
 import com.privatno.trezor.media.EncryptedMediaKey
 import com.privatno.trezor.ui.theme.VaultColors
@@ -69,24 +73,32 @@ import kotlinx.coroutines.launch
 fun StorageCleanerScreen(
     repository: VaultRepository,
     imageLoader: ImageLoader,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenTrash: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val allVisual by repository.observeVisualMedia().collectAsState(initial = emptyList())
+    val trashed by repository.observeTrashedMedia().collectAsState(initial = emptyList())
     val settings by repository.sessionManager.settings.collectAsState()
     val hasExternal = !settings.externalStorageTreeUri.isNullOrBlank()
 
-    var mode by remember { mutableIntStateOf(0) } // 0 = Najveći, 1 = Nikad gledani, 2 = Slične slike (#53 dHash)
+    var mode by remember { mutableIntStateOf(0) } // 0 = Najveći, 1 = Nikad gledani, 2 = Slične slike (#53), 3 = Siročad (#11)
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     var scanningSimilar by remember { mutableStateOf(false) }
+    var orphanFiles by remember { mutableStateOf<List<OrphanFileInfo>>(emptyList()) }
+    var scanningOrphans by remember { mutableStateOf(false) }
 
     LaunchedEffect(mode) {
         if (mode == 2) {
             scanningSimilar = true
             repository.ensureDHashesForAllImages()
             scanningSimilar = false
+        } else if (mode == 3) {
+            scanningOrphans = true
+            orphanFiles = repository.maintenance.scanOrphanFiles()
+            scanningOrphans = false
         }
     }
 
@@ -133,6 +145,13 @@ fun StorageCleanerScreen(
                     color = VaultColors.TextSecondary
                 )
             }
+            if (selectedIds.isEmpty()) {
+                TextButton(onClick = onOpenTrash) {
+                    Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Koš (${trashed.size})")
+                }
+            }
             if (selectedIds.isNotEmpty()) {
                 if (hasExternal) {
                     IconButton(onClick = {
@@ -153,13 +172,14 @@ fun StorageCleanerScreen(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChip(selected = mode == 0, onClick = { mode = 0; selectedIds = emptySet() }, label = { Text("Najveći") })
-            FilterChip(selected = mode == 1, onClick = { mode = 1; selectedIds = emptySet() }, label = { Text("Nikad gledani") })
-            FilterChip(selected = mode == 2, onClick = { mode = 2; selectedIds = emptySet() }, label = { Text("Slične slike (#53)") })
+            item { FilterChip(selected = mode == 0, onClick = { mode = 0; selectedIds = emptySet() }, label = { Text("Najveći") }) }
+            item { FilterChip(selected = mode == 1, onClick = { mode = 1; selectedIds = emptySet() }, label = { Text("Nikad gledani") }) }
+            item { FilterChip(selected = mode == 2, onClick = { mode = 2; selectedIds = emptySet() }, label = { Text("Slične slike (#53)") }) }
+            item { FilterChip(selected = mode == 3, onClick = { mode = 3; selectedIds = emptySet() }, label = { Text("Siročad (#11)") }) }
         }
 
         if (selectedIds.isNotEmpty()) {
@@ -188,7 +208,44 @@ fun StorageCleanerScreen(
             )
         }
 
-        if (mode == 2) {
+        if (mode == 3) {
+            if (scanningOrphans) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("Skeniranje nereferenciranih (.tmp/.enc) datoteka...", color = VaultColors.AccentBright)
+                }
+            } else if (orphanFiles.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("Trezor je čist — nema zaostalih 'siročadi' na disku.", color = VaultColors.Success)
+                }
+            } else {
+                val orphanBytes = orphanFiles.sumOf { it.sizeBytes }
+                Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                val (cnt, freed) = repository.maintenance.shredOrphanFiles(orphanFiles)
+                                orphanFiles = repository.maintenance.scanOrphanFiles()
+                                statusMsg = "Sigurno uništeno $cnt siročadi (${formatBytes(freed)} oslobođeno)."
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = VaultColors.Danger, contentColor = VaultColors.BgPrimary),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Secure Shred svih ${orphanFiles.size} siročadi (${formatBytes(orphanBytes)})")
+                    }
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(orphanFiles, key = { it.relativeName }) { o ->
+                            Card(colors = CardDefaults.cardColors(containerColor = VaultColors.Surface), shape = RoundedCornerShape(10.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(o.relativeName, color = VaultColors.TextPrimary, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Text(formatBytes(o.sizeBytes), color = VaultColors.Warning, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (mode == 2) {
             if (scanningSimilar) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("Analiza vizualne sličnosti (dHash)...", color = VaultColors.AccentBright)

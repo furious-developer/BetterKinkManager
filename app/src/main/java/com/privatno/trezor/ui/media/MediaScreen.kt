@@ -49,18 +49,23 @@ import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.MovieCreation
+import androidx.compose.material.icons.outlined.PhotoAlbum
 import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.SdStorage
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Slideshow
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -107,10 +112,11 @@ import com.privatno.trezor.data.MediaItemEntity
 import com.privatno.trezor.data.MediaTypes
 import com.privatno.trezor.data.SmartPlaylistEntity
 import com.privatno.trezor.data.VaultRepository
+import com.privatno.trezor.data.VaultTransferManager
 import com.privatno.trezor.data.VaultV3Helpers
+import com.privatno.trezor.data.VaultV5Helpers
 import com.privatno.trezor.media.EncryptedMediaKey
 import com.privatno.trezor.media.VideoTrimmerAndSafeShare
-import com.privatno.trezor.security.UnlockResult
 import com.privatno.trezor.ui.theme.VaultColors
 import com.privatno.trezor.ui.theme.formatDurationMs
 import kotlinx.coroutines.Dispatchers
@@ -142,6 +148,7 @@ private enum class MediaSort(val label: String) {
 @Composable
 fun MediaScreen(
     repository: VaultRepository,
+    transferManager: VaultTransferManager,
     imageLoader: ImageLoader,
     onOpenImage: (String) -> Unit,
     onOpenVideo: (String) -> Unit,
@@ -149,7 +156,9 @@ fun MediaScreen(
     onOpenStorageCleaner: () -> Unit,
     onOpenCollage: (List<String>) -> Unit,
     onOpenSlideshow: (String?) -> Unit,
-    onOpenActiveSession: () -> Unit
+    onOpenActiveSession: () -> Unit,
+    onOpenTrash: () -> Unit = {},
+    onOpenGlobalSearch: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -158,25 +167,38 @@ fun MediaScreen(
     val albums by repository.observeAlbums().collectAsState(initial = emptyList())
     val smartPlaylists by repository.observeSmartPlaylists().collectAsState(initial = emptyList())
     val sharedMediaIds by repository.observeAllSharedMediaIds().collectAsState(initial = emptyList())
+    val trashedMedia by repository.observeTrashedMedia().collectAsState(initial = emptyList())
     val settings by repository.sessionManager.settings.collectAsState()
     val sharedSet = remember(sharedMediaIds) { sharedMediaIds.toSet() }
     val hasExternalStorage = !settings.externalStorageTreeUri.isNullOrBlank()
 
+    // #1 Globalni TransferManager state (preživljava prebacivanje tabova!)
+    val transferProgress by transferManager.progress.collectAsState()
+    val transferBanner by transferManager.lastBannerMessage.collectAsState()
+    val pendingDeleteUris by transferManager.pendingOriginalDeleteUris.collectAsState()
+
     var selectedFilter by remember { mutableStateOf(MediaFilter.ALL) }
     var selectedSort by remember { mutableStateOf(MediaSort.NEWEST) }
-    var showSortMenu by remember { mutableStateOf(false) }
-    var selectedAlbumId by remember { mutableStateOf<String?>(null) }
-    var selectedSmartPlaylistId by remember { mutableStateOf<String?>(null) }
-    var selectedTag by remember { mutableStateOf<String?>(null) }
-    var searchQuery by remember { mutableStateOf("") }
-    var showSearch by remember { mutableStateOf(false) }
+    var showDisplaySheet by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showAlbumsGrid by rememberSaveable { mutableStateOf(false) }
+    var selectedAlbumId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedSmartPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedTag by rememberSaveable { mutableStateOf<String?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var showSearch by rememberSaveable { mutableStateOf(false) }
 
-    // v4.0: Blur-Thumbnails (#52), Dashboard (#48+#50), Zaključani albumi (#13), Travel Mode (#59)
-    var blurThumbnails by remember { mutableStateOf(false) }
-    var showDashboard by remember { mutableStateOf(true) }
+    // v4.0 + v5.0: Blur-Thumbnails (#52), Dashboard (#48+#50), Zaključani albumi (#13), Travel Mode (#59)
+    var blurThumbnails by rememberSaveable { mutableStateOf(false) }
+    var showDashboard by rememberSaveable { mutableStateOf(true) }
     var unlockedAlbumIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var albumPendingPinUnlock by remember { mutableStateOf<AlbumEntity?>(null) }
-    var travelRevealed by remember { mutableStateOf(false) }
+    var travelRevealed by rememberSaveable { mutableStateOf(false) }
+
+    // #2 Move-Import izbor prije pokretanja birača
+    var showFileImportSheet by remember { mutableStateOf(false) }
+    var showFolderImportSheet by remember { mutableStateOf(false) }
+    var pendingMoveMode by remember { mutableStateOf(false) }
 
     val hiddenAlbumIds = remember(albums, settings.travelModeEnabled, travelRevealed) {
         if (settings.travelModeEnabled && !travelRevealed) {
@@ -194,10 +216,8 @@ fun MediaScreen(
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var showMergePmvDialog by remember { mutableStateOf(false) }
 
-    var importing by remember { mutableStateOf(false) }
-    var importProgressText by remember { mutableStateOf("") }
     var lastImportSummary by remember { mutableStateOf<String?>(null) }
-    var urisPendingOriginalDelete by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    val importing = transferProgress != null
 
     // Održi ekran budnim tijekom uvoza velikih videa da se uređaj ne zaključa usred enkripcije
     DisposableEffect(importing) {
@@ -231,7 +251,7 @@ fun MediaScreen(
     val deleteOriginalLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { res ->
-        urisPendingOriginalDelete = emptyList()
+        transferManager.clearPendingDeleteUris()
         if (res.resultCode == Activity.RESULT_OK) lastImportSummary = "Originalne datoteke uklonjene iz galerije."
     }
 
@@ -239,50 +259,14 @@ fun MediaScreen(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        importing = true
-        scope.launch {
-            var imported = 0; var duplicates = 0; var failed = 0
-            var firstError: String? = null
-            val importedUris = mutableListOf<Uri>()
-            uris.forEachIndexed { idx, uri ->
-                importProgressText = "Enkriptiranje ${idx + 1}/${uris.size}..."
-                when (val res = repository.importFromUri(uri, albumId = selectedAlbumId, skipDuplicates = true)) {
-                    is ImportResult.Imported -> { imported++; importedUris.add(uri) }
-                    is ImportResult.Duplicate -> duplicates++
-                    is ImportResult.Failed -> {
-                        failed++
-                        if (firstError == null) firstError = res.reason
-                    }
-                }
-            }
-            importing = false; importProgressText = ""
-            lastImportSummary = buildString {
-                append("Uvezeno: $imported")
-                if (duplicates > 0) append(" • Duplikata: $duplicates")
-                if (failed > 0) append(" • Grešaka: $failed")
-                if (!firstError.isNullOrBlank()) append("\nRazlog: $firstError")
-            }
-            if (importedUris.isNotEmpty()) urisPendingOriginalDelete = importedUris
-        }
+        transferManager.startMultiFileImport(uris, selectedAlbumId, deleteOriginalsAfterVerify = pendingMoveMode)
     }
 
     val folderImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { treeUri ->
         if (treeUri == null) return@rememberLauncherForActivityResult
-        importing = true; importProgressText = "Skeniranje mape..."
-        scope.launch {
-            val summary = repository.importFolderTree(treeUri, skipDuplicates = true) { done, total, folder ->
-                importProgressText = "Mapa '$folder': $done/$total..."
-            }
-            importing = false; importProgressText = ""
-            lastImportSummary = buildString {
-                append("Mapa uvezena: ${summary.imported} stavki • ${summary.albumsCreated} novih albuma")
-                if (summary.duplicates > 0) append(" • Duplikata: ${summary.duplicates}")
-                if (summary.failed > 0) append(" • Grešaka: ${summary.failed}")
-                if (!summary.firstError.isNullOrBlank()) append("\nRazlog: ${summary.firstError}")
-            }
-        }
+        transferManager.startFolderImport(treeUri, deleteOriginalsAfterVerify = pendingMoveMode)
     }
 
     val activeSmartPlaylist = remember(smartPlaylists, selectedSmartPlaylistId) {
@@ -334,10 +318,7 @@ fun MediaScreen(
         floatingActionButton = {
             if (!inSelectionMode) {
                 FloatingActionButton(
-                    onClick = {
-                        repository.sessionManager.markShareGraceWindow(300_000L)
-                        importLauncher.launch(arrayOf("image/*", "video/*"))
-                    },
+                    onClick = { showFileImportSheet = true },
                     containerColor = VaultColors.AccentBright,
                     contentColor = VaultColors.BgPrimary
                 ) { Icon(Icons.Outlined.Add, contentDescription = "Uvezi medije") }
@@ -395,6 +376,14 @@ fun MediaScreen(
                         modifier = Modifier.clickable { showDashboard = !showDashboard }
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        // #6 Prekidač Mreža <-> Kartice Albuma
+                        IconButton(onClick = { showAlbumsGrid = !showAlbumsGrid }, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                if (showAlbumsGrid) Icons.Outlined.GridView else Icons.Outlined.PhotoAlbum,
+                                contentDescription = "Albumi (#6)",
+                                tint = if (showAlbumsGrid) VaultColors.Warning else VaultColors.AccentBright
+                            )
+                        }
                         // #52 Over-the-Shoulder Blur-Thumbnails prekidač
                         IconButton(onClick = { blurThumbnails = !blurThumbnails }, modifier = Modifier.size(36.dp)) {
                             Icon(
@@ -406,27 +395,40 @@ fun MediaScreen(
                         IconButton(onClick = { showSearch = !showSearch; if (!showSearch) searchQuery = "" }, modifier = Modifier.size(36.dp)) {
                             Icon(if (showSearch) Icons.Outlined.Close else Icons.Outlined.Search, contentDescription = "Pretraži", tint = VaultColors.AccentBright)
                         }
-                        Box {
-                            IconButton(onClick = { showSortMenu = true }, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.AutoMirrored.Outlined.Sort, contentDescription = "Sortiraj", tint = VaultColors.AccentBright)
-                            }
-                            DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
-                                MediaSort.entries.forEach { s ->
-                                    DropdownMenuItem(text = { Text(if (s == selectedSort) "✓ ${s.label}" else s.label) }, onClick = { selectedSort = s; showSortMenu = false })
-                                }
-                            }
-                        }
-                        IconButton(onClick = {
-                            repository.sessionManager.markShareGraceWindow(300_000L)
-                            folderImportLauncher.launch(null)
-                        }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Outlined.FolderOpen, contentDescription = "Uvezi mapu", tint = VaultColors.AccentBright)
-                        }
-                        IconButton(onClick = onOpenStorageCleaner, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Outlined.CleaningServices, contentDescription = "Čistač", tint = VaultColors.AccentBright)
+                        // #7 + #9 BottomSheet za Sortiranje i 2/3/4 stupca mreže
+                        IconButton(onClick = { showDisplaySheet = true }, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Outlined.Tune, contentDescription = "Prikaz i sortiranje", tint = VaultColors.AccentBright)
                         }
                         IconButton(onClick = onOpenSecretCamera, modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Outlined.CameraAlt, contentDescription = "Kamera", tint = VaultColors.AccentBright)
+                        }
+                        // #7 Čisti overflow meni (Uvoz mape, Globalna pretraga, Koš, Čistač)
+                        Box {
+                            IconButton(onClick = { showOverflowMenu = true }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Outlined.MoreVert, contentDescription = "Više opcija", tint = VaultColors.AccentBright)
+                            }
+                            DropdownMenu(expanded = showOverflowMenu, onDismissRequest = { showOverflowMenu = false }) {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
+                                    text = { Text("Uvezi / Premjesti mapu (#2)") },
+                                    onClick = { showOverflowMenu = false; showFolderImportSheet = true }
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                                    text = { Text("Globalna pretraga (#15)") },
+                                    onClick = { showOverflowMenu = false; onOpenGlobalSearch() }
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Outlined.DeleteSweep, contentDescription = null) },
+                                    text = { Text("Koš za smeće (${trashedMedia.size})") },
+                                    onClick = { showOverflowMenu = false; onOpenTrash() }
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Outlined.CleaningServices, contentDescription = null) },
+                                    text = { Text("Čistač prostora & Siročad") },
+                                    onClick = { showOverflowMenu = false; onOpenStorageCleaner() }
+                                )
+                            }
                         }
                     }
                 }
@@ -479,6 +481,16 @@ fun MediaScreen(
                             item {
                                 DashboardPill("Slideshow", Icons.Outlined.Slideshow) { onOpenSlideshow(selectedAlbumId) }
                             }
+                            item {
+                                DashboardPill("Pretraga", Icons.Outlined.Search) { onOpenGlobalSearch() }
+                            }
+                        }
+                        if (VaultV5Helpers.shouldShowBackupReminder(settings.lastBackupTimestampMs, mediaList.size)) {
+                            Text(
+                                text = "💡 Savjet (#13): Napravi enkriptirani .mvault backup u Postavkama (prošlo >30 dana ili još nije rađen).",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = VaultColors.Warning
+                            )
                         }
                     }
                 }
@@ -500,45 +512,38 @@ fun MediaScreen(
                 )
             }
 
-            if (importing) {
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-                    Text(importProgressText, style = MaterialTheme.typography.labelMedium, color = VaultColors.AccentBright)
-                    Spacer(Modifier.height(4.dp))
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = VaultColors.AccentBright, trackColor = VaultColors.SurfaceElevated)
-                }
-            }
-
-            if (lastImportSummary != null) {
+            val shownBanner = lastImportSummary ?: transferBanner
+            if (shownBanner != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).clip(RoundedCornerShape(10.dp)).background(VaultColors.SurfaceElevated).padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(lastImportSummary!!, style = MaterialTheme.typography.bodyMedium, color = VaultColors.TextPrimary, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { lastImportSummary = null }, modifier = Modifier.size(28.dp)) {
+                    Text(shownBanner, style = MaterialTheme.typography.bodyMedium, color = VaultColors.TextPrimary, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { lastImportSummary = null; transferManager.clearBanner() }, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.Outlined.Close, contentDescription = "Zatvori", tint = VaultColors.TextSecondary)
                     }
                 }
             }
 
-            if (urisPendingOriginalDelete.isNotEmpty()) {
+            if (pendingDeleteUris.isNotEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp).clip(RoundedCornerShape(10.dp)).background(VaultColors.Surface).padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text("Ukloniti originale iz galerije?", style = MaterialTheme.typography.bodyMedium, color = VaultColors.TextSecondary, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { urisPendingOriginalDelete = emptyList() }) { Text("Ne", color = VaultColors.TextSecondary) }
+                    TextButton(onClick = { transferManager.clearPendingDeleteUris() }) { Text("Ne", color = VaultColors.TextSecondary) }
                     TextButton(onClick = {
-                        val toDelete = urisPendingOriginalDelete
+                        val toDelete = pendingDeleteUris
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                             runCatching {
                                 val pi = MediaStore.createDeleteRequest(context.contentResolver, toDelete)
                                 deleteOriginalLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
-                            }.onFailure { urisPendingOriginalDelete = emptyList() }
+                            }.onFailure { transferManager.clearPendingDeleteUris() }
                         } else {
                             toDelete.forEach { u -> runCatching { context.contentResolver.delete(u, null, null) } }
-                            urisPendingOriginalDelete = emptyList()
+                            transferManager.clearPendingDeleteUris()
                         }
                     }) { Text("Obriši", color = VaultColors.Danger) }
                 }
@@ -652,13 +657,95 @@ fun MediaScreen(
                 }
             }
 
-            if (filteredItems.isEmpty()) {
+            if (showAlbumsGrid) {
+                // #6 Pravi 2-stupčani vizualni prikaz Albuma s naslovnicama
+                if (visibleAlbums.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("Još nema albuma. Klikni '+' za kreiranje ili uvezi mapu.", color = VaultColors.TextSecondary)
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 86.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(visibleAlbums, key = { "card_${it.id}" }) { alb ->
+                            val albItems = mediaList.filter { it.albumId == alb.id }
+                            val coverItem = alb.coverMediaId?.let { cid -> albItems.find { it.id == cid } } ?: albItems.firstOrNull()
+                            val albDur = albItems.filter { it.type == MediaTypes.VIDEO }.sumOf { it.durationMs }
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = VaultColors.Surface),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (alb.isLocked && alb.id !in unlockedAlbumIds) {
+                                                albumPendingPinUnlock = alb
+                                            } else {
+                                                selectedAlbumId = alb.id
+                                                selectedSmartPlaylistId = null
+                                                showAlbumsGrid = false
+                                            }
+                                        },
+                                        onLongClick = { albumForOptions = alb }
+                                    )
+                            ) {
+                                Column {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth().aspectRatio(1.25f).background(VaultColors.SurfaceElevated),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (coverItem != null && !(alb.isLocked && alb.id !in unlockedAlbumIds)) {
+                                            AsyncImage(
+                                                model = EncryptedMediaKey(coverItem.encryptedThumbName ?: coverItem.encryptedFileName),
+                                                imageLoader = imageLoader,
+                                                contentDescription = alb.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .then(if (blurThumbnails) Modifier.blur(20.dp) else Modifier)
+                                            )
+                                        } else {
+                                            Icon(
+                                                if (alb.isLocked) Icons.Outlined.Lock else Icons.Outlined.PhotoAlbum,
+                                                contentDescription = null,
+                                                tint = if (alb.isLocked) VaultColors.Warning else VaultColors.TextSecondary,
+                                                modifier = Modifier.size(38.dp)
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text(
+                                            text = if (alb.isHidden) "👁 ${alb.name}" else alb.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = VaultColors.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = buildString {
+                                                append("${albItems.size} stavki")
+                                                if (albDur > 0L) append(" • ${formatDurationMs(albDur)}")
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = VaultColors.TextSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (filteredItems.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("Nema medija za ovaj prikaz.", color = VaultColors.TextSecondary)
                 }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
+                    columns = GridCells.Fixed(settings.gridColumns.coerceIn(2, 4)),
                     contentPadding = PaddingValues(start = 6.dp, end = 6.dp, bottom = 86.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -717,13 +804,13 @@ fun MediaScreen(
                     onClick = {
                         scope.launch {
                             val ok = withContext(Dispatchers.IO) {
-                                val res = repository.sessionManager.unlockWithPin(pinInput)
-                                res == UnlockResult.REAL_UNLOCKED || res == UnlockResult.DECOY_UNLOCKED
+                                repository.sessionManager.verifyAlbumPin(pinInput)
                             }
                             if (ok) {
                                 unlockedAlbumIds = unlockedAlbumIds + lockedAlbum.id
                                 selectedAlbumId = lockedAlbum.id
                                 selectedSmartPlaylistId = null
+                                showAlbumsGrid = false
                                 albumPendingPinUnlock = null
                             } else {
                                 err = "Pogrešan PIN."
@@ -737,47 +824,67 @@ fun MediaScreen(
         )
     }
 
-    // Opcije albuma (dugi pritisak): #13 Zaključaj + #59 Travel skriveno + Obriši
+    // #6 + #7 Opcije albuma (ModalBottomSheet): PIN brava, Travel skriveno, Naslovnica i jasno brisanje
     albumForOptions?.let { alb ->
-        var locked by remember(alb.id) { mutableStateOf(alb.isLocked) }
-        var hidden by remember(alb.id) { mutableStateOf(alb.isHidden) }
-        AlertDialog(
-            onDismissRequest = { albumForOptions = null },
-            containerColor = VaultColors.Surface,
-            title = { Text("Postavke albuma '${alb.name}'") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Dodatna PIN brava (#13)", color = VaultColors.TextPrimary)
-                            Text("Traži potvrdu PIN-a pri otvaranju albuma", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)
-                        }
-                        Switch(checked = locked, onCheckedChange = {
-                            locked = it
-                            scope.launch { repository.setAlbumLocked(alb.id, it) }
-                        })
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Sakrij u Travel Modeu (#59)", color = VaultColors.TextPrimary)
-                            Text("Nevidljivo dok je Travel Mode uključen (otkriva se s '#otkrij')", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)
-                        }
-                        Switch(checked = hidden, onCheckedChange = {
-                            hidden = it
-                            scope.launch { repository.setAlbumHidden(alb.id, it) }
-                        })
-                    }
+        val albItems = remember(mediaList, alb.id) { mediaList.filter { it.albumId == alb.id } }
+        AlbumOptionsBottomSheet(
+            album = alb,
+            albumMedia = albItems,
+            imageLoader = imageLoader,
+            onDismiss = { albumForOptions = null },
+            onToggleLocked = { scope.launch { repository.setAlbumLocked(alb.id, it) } },
+            onToggleHidden = { scope.launch { repository.setAlbumHidden(alb.id, it) } },
+            onSelectCover = { cid -> scope.launch { repository.setAlbumCover(alb.id, cid) } },
+            onDeleteAlbumOnly = {
+                scope.launch {
+                    if (selectedAlbumId == alb.id) selectedAlbumId = null
+                    repository.deleteAlbum(alb.id, moveMediaToTrash = false)
                 }
+                albumForOptions = null
             },
-            confirmButton = { TextButton(onClick = { albumForOptions = null }) { Text("Gotovo") } },
-            dismissButton = {
-                TextButton(onClick = {
-                    scope.launch {
-                        if (selectedAlbumId == alb.id) selectedAlbumId = null
-                        repository.deleteAlbum(alb.id)
-                    }
-                    albumForOptions = null
-                }) { Text("Obriši album", color = VaultColors.Danger) }
+            onDeleteAlbumAndTrashMedia = {
+                scope.launch {
+                    if (selectedAlbumId == alb.id) selectedAlbumId = null
+                    repository.deleteAlbum(alb.id, moveMediaToTrash = true)
+                }
+                albumForOptions = null
+            }
+        )
+    }
+
+    if (showDisplaySheet) {
+        GalleryDisplayBottomSheet(
+            currentGridColumns = settings.gridColumns,
+            sortLabels = MediaSort.entries.map { it.label },
+            selectedSortIndex = MediaSort.entries.indexOf(selectedSort),
+            onDismiss = { showDisplaySheet = false },
+            onSelectColumns = { cols -> repository.sessionManager.updateSettings { it.copy(gridColumns = cols) } },
+            onSelectSortIndex = { idx -> selectedSort = MediaSort.entries[idx] }
+        )
+    }
+
+    if (showFileImportSheet) {
+        ImportModeBottomSheet(
+            title = "Uvoz slika i videa",
+            onDismiss = { showFileImportSheet = false },
+            onPickMode = { move ->
+                showFileImportSheet = false
+                pendingMoveMode = move
+                repository.sessionManager.markShareGraceWindow(300_000L)
+                importLauncher.launch(arrayOf("image/*", "video/*"))
+            }
+        )
+    }
+
+    if (showFolderImportSheet) {
+        ImportModeBottomSheet(
+            title = "Uvoz cijele mape (podmape → albumi)",
+            onDismiss = { showFolderImportSheet = false },
+            onPickMode = { move ->
+                showFolderImportSheet = false
+                pendingMoveMode = move
+                repository.sessionManager.markShareGraceWindow(300_000L)
+                folderImportLauncher.launch(null)
             }
         )
     }

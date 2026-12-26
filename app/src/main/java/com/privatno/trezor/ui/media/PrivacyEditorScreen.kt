@@ -69,6 +69,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.privatno.trezor.data.MediaTypes
+import com.privatno.trezor.data.PrivacyPreset
 import com.privatno.trezor.data.VaultRepository
 import com.privatno.trezor.data.VaultV3Helpers
 import com.privatno.trezor.media.CensorMode
@@ -319,6 +320,54 @@ fun PrivacyEditorScreen(
                 .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            // #17 1-tap Privacy Studio Preseti (Telegram / Reddit / Tease / Reset)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(PrivacyPreset.entries) { preset ->
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            if (preset == PrivacyPreset.ORIGINAL) {
+                                photoFilter = PhotoFilter.NONE
+                                teaseBlur = 0f
+                                cropRect = CropRect()
+                                tone = ToneAdjustments()
+                                strokes.clear()
+                                shapes.clear()
+                                undoOrder.clear()
+                                statusMsg = "Postavke vraćene na original."
+                            } else {
+                                photoFilter = preset.filter
+                                teaseBlur = preset.teaseBlurPercent
+                                previewBitmap?.let { b ->
+                                    cropRect = preset.cropFor(b.width, b.height)
+                                }
+                                if (preset.suggestWatermark && watermarkText.isBlank()) {
+                                    watermarkText = "Privatno"
+                                }
+                                if (preset.autoDetectFaces && sourceBytes != null) {
+                                    scope.launch {
+                                        val detected = withContext(Dispatchers.IO) {
+                                            val rawBmp = PrivacyImageProcessor.decodeForEditor(sourceBytes!!, 1200) ?: return@withContext emptyList()
+                                            try {
+                                                PrivacyImageProcessor.detectFaceCensorShapes(rawBmp, censorMode)
+                                            } finally {
+                                                rawBmp.recycle()
+                                            }
+                                        }
+                                        detected.forEach { shapes.add(it); undoOrder.add(false) }
+                                        statusMsg = "Profil '${preset.labelHr}' primijenjen" +
+                                            if (detected.isNotEmpty()) " (${detected.size} lica sakriveno)!" else "!"
+                                    }
+                                } else {
+                                    statusMsg = "Profil '${preset.labelHr}' primijenjen!"
+                                }
+                            }
+                        },
+                        label = { Text("⚡ ${preset.labelHr}") }
+                    )
+                }
+            }
+
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(EditorPanel.entries) { panel ->
                     FilterChip(selected = activePanel == panel, onClick = { activePanel = panel }, label = { Text(panel.label) })

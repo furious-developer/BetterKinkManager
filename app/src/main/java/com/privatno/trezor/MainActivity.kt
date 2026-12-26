@@ -5,8 +5,18 @@ import android.view.KeyEvent
 import androidx.activity.compose.setContent
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.GraphicEq
@@ -57,9 +67,11 @@ import com.privatno.trezor.ui.media.MediaViewerScreen
 import com.privatno.trezor.ui.media.PrivacyEditorScreen
 import com.privatno.trezor.ui.media.SlideshowScreen
 import com.privatno.trezor.ui.media.StorageCleanerScreen
+import com.privatno.trezor.ui.media.TrashScreen
 import com.privatno.trezor.ui.media.VideoPlayerScreen
 import com.privatno.trezor.ui.partners.PartnerDetailScreen
 import com.privatno.trezor.ui.partners.PartnersScreen
+import com.privatno.trezor.ui.search.GlobalSearchScreen
 import com.privatno.trezor.ui.settings.IntruderLogScreen
 import com.privatno.trezor.ui.settings.SettingsScreen
 import com.privatno.trezor.ui.sexting.ActiveSessionScreen
@@ -304,11 +316,55 @@ private fun UnlockedVaultRoot(
     } else {
         androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
     }
+    val globalTransfer by app.transferManager.progress.collectAsState()
 
     Scaffold(
         containerColor = VaultColors.BgPrimary,
         bottomBar = {
-            if (showBottomBar) {
+            Column {
+                // #1 Globalna pozadinska traka napretka (vidljiva preko svih tabova uz gumb Otkaži)
+                globalTransfer?.let { tp ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(VaultColors.SurfaceElevated)
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${tp.label}: ${tp.detail}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = VaultColors.AccentBright,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (tp.cancellable) {
+                                TextButton(onClick = { app.transferManager.cancelActiveTransfer() }) {
+                                    Text("Otkaži", color = VaultColors.Danger)
+                                }
+                            }
+                        }
+                        val frac = tp.fraction
+                        if (frac != null) {
+                            LinearProgressIndicator(
+                                progress = { frac },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = VaultColors.AccentBright,
+                                trackColor = VaultColors.Surface
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth(),
+                                color = VaultColors.AccentBright,
+                                trackColor = VaultColors.Surface
+                            )
+                        }
+                    }
+                }
+                if (showBottomBar) {
                 NavigationBar(containerColor = VaultColors.Surface) {
                     mainTabs.forEach { tab ->
                         val selected = currentRoute == tab.route
@@ -343,14 +399,16 @@ private fun UnlockedVaultRoot(
                         )
                     }
                 }
+                }
             }
         }
     ) { innerPadding ->
-        Box(modifier = if (showBottomBar) Modifier.padding(innerPadding) else Modifier) {
+        Box(modifier = if (showBottomBar || globalTransfer != null) Modifier.padding(innerPadding) else Modifier) {
             NavHost(navController = navController, startDestination = "tab_media") {
                 composable("tab_media") {
                     MediaScreen(
                         repository = app.repository,
+                        transferManager = app.transferManager,
                         imageLoader = app.secureImageLoader,
                         onOpenImage = { id -> navController.navigate("viewer/$id") },
                         onOpenVideo = { id -> navController.navigate("video/$id") },
@@ -358,7 +416,9 @@ private fun UnlockedVaultRoot(
                         onOpenStorageCleaner = { navController.navigate("storage_cleaner") },
                         onOpenCollage = { ids -> navController.navigate("collage/${ids.joinToString(",")}") },
                         onOpenSlideshow = { albId -> navController.navigate("slideshow/${albId ?: "_"}") },
-                        onOpenActiveSession = { navController.navigate("active_session") }
+                        onOpenActiveSession = { navController.navigate("active_session") },
+                        onOpenTrash = { navController.navigate("trash") },
+                        onOpenGlobalSearch = { navController.navigate("global_search") }
                     )
                 }
                 composable("tab_sexting") {
@@ -384,8 +444,10 @@ private fun UnlockedVaultRoot(
                 composable("tab_settings") {
                     SettingsScreen(
                         repository = app.repository,
+                        transferManager = app.transferManager,
                         onRequestEnableBiometric = onRequestEnableBiometric,
                         onOpenIntruderLog = { navController.navigate("intruder_log") },
+                        onOpenTrash = { navController.navigate("trash") },
                         onLockNow = onLockNow,
                         onWindowSecurityChanged = onWindowSecurityChanged
                     )
@@ -394,7 +456,31 @@ private fun UnlockedVaultRoot(
                     StorageCleanerScreen(
                         repository = app.repository,
                         imageLoader = app.secureImageLoader,
+                        onBack = { navController.popBackStack() },
+                        onOpenTrash = { navController.navigate("trash") }
+                    )
+                }
+                composable("trash") {
+                    TrashScreen(
+                        repository = app.repository,
+                        imageLoader = app.secureImageLoader,
                         onBack = { navController.popBackStack() }
+                    )
+                }
+                composable("global_search") {
+                    GlobalSearchScreen(
+                        repository = app.repository,
+                        onBack = { navController.popBackStack() },
+                        onOpenImage = { id -> navController.navigate("viewer/$id") },
+                        onOpenVideo = { id -> navController.navigate("video/$id") },
+                        onOpenPartner = { id -> navController.navigate("partner/$id") },
+                        onJumpToTab = { route ->
+                            navController.navigate(route) {
+                                popUpTo(mainTabs.first().route) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
                     )
                 }
                 composable(

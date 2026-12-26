@@ -40,7 +40,9 @@ data class AlbumEntity(
     val createdAt: Long,
     // v4.0: dodatno zaključani (#13) i skriveni u Travel Modeu (#59) albumi
     val isLocked: Boolean = false,
-    val isHidden: Boolean = false
+    val isHidden: Boolean = false,
+    // v5.0: prilagođena naslovnica albuma (#6)
+    val coverMediaId: String? = null
 )
 
 @Entity(
@@ -74,10 +76,13 @@ data class MediaItemEntity(
     val storageLocation: String = StorageLocations.INTERNAL,
     val externalDocUri: String? = null,
     // v4.0: 64-bit perceptual hash za pronalaženje vizualno sličnih slika (#53)
-    val dHash: Long = 0L
+    val dHash: Long = 0L,
+    // v5.0: Koš za smeće — soft-delete timestamp (null = aktivna datoteka, #3)
+    val deletedAt: Long? = null
 ) {
     fun tagList(): List<String> = tagsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
     fun isExternal(): Boolean = storageLocation == StorageLocations.EXTERNAL_SAF && !externalDocUri.isNullOrBlank()
+    fun isTrashed(): Boolean = deletedAt != null
 }
 
 @Entity(

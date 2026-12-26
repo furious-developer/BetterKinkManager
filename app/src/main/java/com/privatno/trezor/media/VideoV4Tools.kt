@@ -88,6 +88,46 @@ object VideoV4Tools {
     }
 
     /**
+     * #10 1-tap Spremi trenutni kadar videa kao punu enkriptiranu JPEG sliku u album 'Uređene slike'.
+     */
+    suspend fun saveVideoFrameToVault(
+        repository: VaultRepository,
+        sourceItem: MediaItemEntity,
+        positionMs: Long
+    ): ImportResult = withContext(Dispatchers.IO) {
+        val reader = runCatching { repository.openRandomAccessReaderForItem(sourceItem) }.getOrNull()
+            ?: return@withContext ImportResult.Failed("Nije moguće otvoriti video.")
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(EncryptedAndroidMediaDataSource(reader))
+            val raw = retriever.getFrameAtTime(positionMs.coerceAtLeast(0L) * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                ?: retriever.getFrameAtTime(positionMs.coerceAtLeast(0L) * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: return@withContext ImportResult.Failed("Nije moguće izvući kadar na ovoj sekundi.")
+            val jpegBytes = try {
+                PrivacyImageProcessor.encodeCleanJpeg(raw, quality = 93)
+            } finally {
+                raw.recycle()
+            }
+            val editedImagesAlbumId = repository.getOrCreateAlbumId("Uređene slike")
+            val sec = (positionMs / 1000L).coerceAtLeast(0L)
+            repository.importBytes(
+                bytes = jpegBytes,
+                title = "${sourceItem.title}_kadar_${sec}s",
+                mimeType = "image/jpeg",
+                type = MediaTypes.IMAGE,
+                albumId = editedImagesAlbumId,
+                subFolder = "edited_images",
+                skipDuplicates = false
+            )
+        } catch (e: Exception) {
+            ImportResult.Failed(e.message ?: "Greška pri spremanju kadra.")
+        } finally {
+            runCatching { retriever.release() }
+            runCatching { reader.close() }
+        }
+    }
+
+    /**
      * #5 Pretvara kratki odsječak videa (2–7s) u tihi animirani GIF89a i sprema u 'Uređene slike'.
      */
     suspend fun convertVideoClipToAnimatedGif(

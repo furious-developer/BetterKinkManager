@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -45,6 +47,7 @@ import androidx.compose.material.icons.outlined.Audiotrack
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Flip
@@ -53,6 +56,7 @@ import androidx.compose.material.icons.outlined.GifBox
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Replay10
@@ -208,10 +212,39 @@ fun VideoPlayerScreen(
         mutableStateOf(if (settings.muteStartVideos) "Mute-Start aktivan (utišano)" else null)
     }
 
-    // #1 Live Storyboard seek preview
+    // #1 + #10 Live Storyboard seek preview + RAM-keširan 12-frame storyboard za trenutno povlačenje bez lagga
     var isSeeking by remember { mutableStateOf(false) }
     var seekPreviewBmp by remember { mutableStateOf<Bitmap?>(null) }
     var lastPreviewBucket by remember { mutableLongStateOf(-1L) }
+    var cachedStoryboard by remember(media.id) { mutableStateOf<List<VideoV4Tools.FrameStamp>>(emptyList()) }
+
+    LaunchedEffect(media.id) {
+        cachedStoryboard = VideoV4Tools.extractContactSheetFrames(repository, media, count = 12)
+    }
+
+    // #5 Izvoz pojedinog videa natrag iz trezora
+    val exportVideoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("video/mp4")
+    ) { destUri ->
+        if (destUri != null) {
+            scope.launch {
+                feedbackBanner = "Izvoz videa iz trezora..."
+                val res = repository.maintenance.exportMediaToSafUri(media, destUri)
+                feedbackBanner = res.fold(
+                    onSuccess = { "Video uspješno izvezen iz trezora!" },
+                    onFailure = { e -> "Greška izvoza: ${e.message}" }
+                )
+            }
+        }
+    }
+
+    // #10 Pozadinska audio zaštita kad korisnik sluša na slušalicama s ugašenim ekranom
+    LaunchedEffect(isPlaying) {
+        repository.sessionManager.setBackgroundMediaPlaying(isPlaying)
+    }
+    DisposableEffect(Unit) {
+        onDispose { repository.sessionManager.setBackgroundMediaPlaying(false) }
+    }
 
     // #60 Prilagodljivi skok + Jump to Action na prvu označenu scenu
     val seekStepMs = settings.videoSeekStepSeconds.coerceIn(5, 60) * 1000L
@@ -530,6 +563,31 @@ fun VideoPlayerScreen(
                         IconButton(
                             onClick = {
                                 scope.launch {
+                                    feedbackBanner = "Spremanje kadra u 'Uređene slike'..."
+                                    val res = VideoV4Tools.saveVideoFrameToVault(repository, media, exoPlayer.currentPosition)
+                                    feedbackBanner = when (res) {
+                                        is ImportResult.Imported -> "Kadar spremljen u 'Uređene slike'!"
+                                        is ImportResult.Duplicate -> "Kadar već postoji."
+                                        is ImportResult.Failed -> res.reason
+                                    }
+                                }
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(Icons.Outlined.PhotoCamera, contentDescription = "Spremi kadar kao sliku (#10)", tint = VaultColors.AccentBright)
+                        }
+                        IconButton(
+                            onClick = {
+                                repository.sessionManager.markShareGraceWindow(180_000L)
+                                exportVideoLauncher.launch("${media.title}.mp4")
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(Icons.Outlined.Download, contentDescription = "Izvezi video iz trezora (#5)", tint = VaultColors.AccentBright)
+                        }
+                        IconButton(
+                            onClick = {
+                                scope.launch {
                                     feedbackBanner = "Izvlačenje zvuka iz videa..."
                                     val res = VideoV4Tools.extractAudioFromEncryptedVideo(context, repository, media, "${media.title}_audio")
                                     feedbackBanner = when (res) {
@@ -604,7 +662,10 @@ fun VideoPlayerScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            seekPreviewBmp?.let { bmp ->
+                            val liveBmp = seekPreviewBmp ?: cachedStoryboard.minByOrNull {
+                                kotlin.math.abs(it.positionMs - currentPosMs)
+                            }?.bitmap
+                            liveBmp?.let { bmp ->
                                 Image(
                                     bitmap = bmp.asImageBitmap(),
                                     contentDescription = "Preview",

@@ -74,6 +74,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -116,7 +117,7 @@ fun AudioLinksScreen(repository: VaultRepository) {
     val snackbarHostState = remember { SnackbarHostState() }
     val settings by repository.sessionManager.settings.collectAsState()
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Audio, 1 = Linkovi, 2 = Računi (#47), 3 = Želje (#17)
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Audio, 1 = Linkovi, 2 = Računi (#47), 3 = Želje (#17)
 
     val audioItems by repository.observeAudio().collectAsState(initial = emptyList())
     val bookmarks by repository.observeBookmarks().collectAsState(initial = emptyList())
@@ -167,6 +168,7 @@ fun AudioLinksScreen(repository: VaultRepository) {
     LaunchedEffect(exoPlayer) {
         while (true) {
             isAudioPlaying = exoPlayer.isPlaying
+            repository.sessionManager.setBackgroundMediaPlaying(isAudioPlaying)
             audioPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             val d = exoPlayer.duration
             if (d > 0L) audioDurMs = d
@@ -175,7 +177,11 @@ fun AudioLinksScreen(repository: VaultRepository) {
     }
 
     DisposableEffect(Unit) {
-        onDispose { recorder.stopAndDiscard(); exoPlayer.release() }
+        onDispose {
+            repository.sessionManager.setBackgroundMediaPlaying(false)
+            recorder.stopAndDiscard()
+            exoPlayer.release()
+        }
     }
 
     Scaffold(

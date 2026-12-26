@@ -114,6 +114,34 @@ object BackupCryptoCodec {
         }
     }
 
+    /**
+     * #13 Provjera integriteta i lozinke .mvault backup arhive bez mijenjanja baze trezora.
+     */
+    fun verifyEncryptedBackup(
+        password: CharArray,
+        input: InputStream
+    ): BackupVerifySummary {
+        var manifestVersion = 0
+        var mediaCount = 0
+        var fileEntryCount = 0
+        var totalPlainBytes = 0L
+        val discardBuf = ByteArray(16_384)
+
+        readEncryptedBackup(password, input) { name, size, stream ->
+            totalPlainBytes += size
+            if (name == "manifest.json") {
+                val json = JSONObject(stream.readBytes().toString(Charsets.UTF_8))
+                manifestVersion = json.optInt("version", 1)
+                mediaCount = json.optJSONArray("media")?.length() ?: 0
+            } else if (name.startsWith("file/")) {
+                fileEntryCount++
+                while (stream.read(discardBuf) != -1) { /* verify GCM frame tags */ }
+            }
+        }
+        require(manifestVersion > 0) { "Backup ne sadrži valjani manifest.json" }
+        return BackupVerifySummary(manifestVersion, mediaCount, fileEntryCount, totalPlainBytes)
+    }
+
     private class EncryptedFrameOutputStream(
         private val out: DataOutputStream,
         key: ByteArray,
@@ -296,7 +324,7 @@ object VaultBackupSerializer {
         chatArchives: List<ChatArchiveEntity> = emptyList()
     ): String {
         val root = JSONObject()
-        root.put("version", 4)
+        root.put("version", 5)
         root.put("exportedAt", System.currentTimeMillis())
 
         root.put("albums", JSONArray().apply {
@@ -304,6 +332,7 @@ object VaultBackupSerializer {
                 put(JSONObject().apply {
                     put("id", a.id); put("name", a.name); put("createdAt", a.createdAt)
                     put("isLocked", a.isLocked); put("isHidden", a.isHidden)
+                    put("coverMediaId", a.coverMediaId ?: JSONObject.NULL)
                 })
             }
         })

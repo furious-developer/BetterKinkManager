@@ -37,7 +37,9 @@ data class FolderImportSummary(
     val duplicates: Int,
     val failed: Int,
     val albumsCreated: Int,
-    val firstError: String? = null
+    val firstError: String? = null,
+    val reassignedOrRestored: Int = 0,
+    val deletedOriginals: Int = 0
 )
 
 data class StorageStats(
@@ -56,6 +58,8 @@ class VaultRepository(
 ) {
     @Volatile
     private var db: VaultDatabase? = null
+
+    val maintenance: VaultMaintenanceManager by lazy { VaultMaintenanceManager(context, this) }
 
     @Synchronized
     fun openForActiveSession() {
@@ -81,6 +85,7 @@ class VaultRepository(
     fun observeVisualMedia(): Flow<List<MediaItemEntity>> = db?.mediaDao()?.observeVisualMedia() ?: emptyFlow()
     fun observeVideos(): Flow<List<MediaItemEntity>> = db?.mediaDao()?.observeVideos() ?: emptyFlow()
     fun observeAudio(): Flow<List<MediaItemEntity>> = db?.mediaDao()?.observeAudio() ?: emptyFlow()
+    fun observeTrashedMedia(): Flow<List<MediaItemEntity>> = db?.mediaDao()?.observeTrashed() ?: emptyFlow()
     fun observeMediaById(id: String): Flow<MediaItemEntity?> = db?.mediaDao()?.observeById(id) ?: emptyFlow()
     suspend fun getMediaById(id: String): MediaItemEntity? = db?.mediaDao()?.getById(id)
     fun observeVideoBookmarks(mediaId: String): Flow<List<VideoBookmarkEntity>> =
@@ -288,14 +293,15 @@ class VaultRepository(
         records.size
     }
 
-    // --- Media Import (podržava i izravan uvoz videa na vanjski SD/USB stick #49!) ---
+    // --- Media Import (podržava i Move-Import #2 te automatski vraća obrisane/bez-albuma duplikate u ciljani album!) ---
     suspend fun importFromUri(
         uri: Uri,
         forcedType: String? = null,
         albumId: String? = null,
         skipDuplicates: Boolean = true,
         knownDisplayName: String? = null,
-        knownMimeType: String? = null
+        knownMimeType: String? = null,
+        deleteOriginalAfterVerify: Boolean = false
     ): ImportResult = withContext(Dispatchers.IO) {
         sessionManager.beginProtectedWork()
         var createdLocalEncFile: File? = null
@@ -362,15 +368,32 @@ class VaultRepository(
             }
 
             if (skipDuplicates && encResult.sha256Hex.isNotEmpty()) {
-                val existing = requireDb().mediaDao().findByHash(encResult.sha256Hex)
+                val existing = requireDb().mediaDao().findByHashIncludingTrash(encResult.sha256Hex)
                 if (existing != null) {
                     if (extDocUri != null) {
                         SecureFileShredder.shredAndDeleteSafUri(context, extDocUri, false)
                     } else {
                         resolveEncryptedFile(encFileName).delete()
                     }
+                    // Ako je stavka bila u Košu ili bez albuma (npr. obrisan album Step_Taboo), odmah je vrati i dodijeli!
+                    if (existing.isTrashed()) {
+                        requireDb().mediaDao().restoreFromTrash(existing.id)
+                    }
+                    if (albumId != null && (existing.albumId == null || existing.isTrashed())) {
+                        requireDb().mediaDao().updateAlbum(existing.id, albumId)
+                    }
+                    if (deleteOriginalAfterVerify) {
+                        runCatching { DocumentsContract.deleteDocument(cr, uri) }
+                    }
                     return@withContext ImportResult.Duplicate(existing)
                 }
+            }
+
+            // Verificiraj čitljivost enkriptiranog MYKV zaglavlja prije upisa u bazu i eventualnog brisanja originala (#2)
+            if (extDocUri != null) {
+                ChunkedAesGcmFile.readHeaderFromSafUri(context, extDocUri)
+            } else {
+                ChunkedAesGcmFile.readHeader(resolveEncryptedFile(encFileName))
             }
 
             val draftEntity = MediaItemEntity(
@@ -395,6 +418,9 @@ class VaultRepository(
                 dHash = meta.dHash
             )
             requireDb().mediaDao().insert(finalEntity)
+            if (deleteOriginalAfterVerify) {
+                runCatching { DocumentsContract.deleteDocument(cr, uri) }
+            }
             ImportResult.Imported(finalEntity)
         } catch (e: Throwable) {
             runCatching { createdLocalEncFile?.delete() }
@@ -409,11 +435,14 @@ class VaultRepository(
     }
 
     /**
-     * Rekurzivni uvoz cijele mape (SAF OpenDocumentTree) -> podmape automatski postaju albumi (#3)!
+     * Rekurzivni uvoz cijele mape (SAF OpenDocumentTree) -> podmape automatski postaju albumi (#3)
+     * + opcionalni Move-Import (#2) + otkazivanje!
      */
     suspend fun importFolderTree(
         treeUri: Uri,
         skipDuplicates: Boolean = true,
+        deleteOriginalsAfterVerify: Boolean = false,
+        shouldCancel: () -> Boolean = { false },
         onProgress: (done: Int, total: Int, folderName: String) -> Unit = { _, _, _ -> }
     ): FolderImportSummary = withContext(Dispatchers.IO) {
         sessionManager.beginProtectedWork()
@@ -425,7 +454,7 @@ class VaultRepository(
             val rootName = queryTreeDocDisplayName(treeUri, rootDocId) ?: "Uvezena mapa"
 
             fun walk(parentDocId: String, currentFolderName: String, depth: Int) {
-                if (depth > 6) return
+                if (depth > 6 || shouldCancel()) return
                 val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
                 val projection = arrayOf(
                     DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -434,6 +463,7 @@ class VaultRepository(
                 )
                 context.contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
                     while (c.moveToNext()) {
+                        if (shouldCancel()) return
                         val docId = c.getString(0) ?: continue
                         val name = c.getString(1) ?: ""
                         val mime = c.getString(2) ?: ""
@@ -446,8 +476,9 @@ class VaultRepository(
                             mime.startsWith("audio/") ||
                             name.lowercase().let { n ->
                                 n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png") ||
-                                    n.endsWith(".webp") || n.endsWith(".gif") || n.endsWith(".mp4") ||
-                                    n.endsWith(".mkv") || n.endsWith(".webm") || n.endsWith(".mp3") || n.endsWith(".m4a")
+                                    n.endsWith(".webp") || n.endsWith(".gif") || n.endsWith(".heic") ||
+                                    n.endsWith(".mp4") || n.endsWith(".mkv") || n.endsWith(".webm") ||
+                                    n.endsWith(".mp3") || n.endsWith(".m4a")
                             }
                         ) {
                             val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
@@ -462,11 +493,14 @@ class VaultRepository(
             val albumCache = HashMap<String, String>()
             var imported = 0
             var duplicates = 0
+            var reassignedOrRestored = 0
+            var deletedOriginals = 0
             var failed = 0
             var firstError: String? = null
             val createdAlbums = HashSet<String>()
 
-            discovered.forEachIndexed { idx, doc ->
+            for ((idx, doc) in discovered.withIndex()) {
+                if (shouldCancel()) break
                 onProgress(idx + 1, discovered.size, doc.folderName)
                 val albumId = albumCache.getOrPut(doc.folderName) {
                     val existed = requireDb().albumDao().findByName(doc.folderName) != null
@@ -480,11 +514,22 @@ class VaultRepository(
                         albumId = albumId,
                         skipDuplicates = skipDuplicates,
                         knownDisplayName = doc.name,
-                        knownMimeType = doc.mime
+                        knownMimeType = doc.mime,
+                        deleteOriginalAfterVerify = deleteOriginalsAfterVerify
                     )
                 ) {
-                    is ImportResult.Imported -> imported++
-                    is ImportResult.Duplicate -> duplicates++
+                    is ImportResult.Imported -> {
+                        imported++
+                        if (deleteOriginalsAfterVerify) deletedOriginals++
+                    }
+                    is ImportResult.Duplicate -> {
+                        if (res.existing.albumId == null || res.existing.isTrashed()) {
+                            reassignedOrRestored++
+                        } else {
+                            duplicates++
+                        }
+                        if (deleteOriginalsAfterVerify) deletedOriginals++
+                    }
                     is ImportResult.Failed -> {
                         failed++
                         if (firstError == null) firstError = res.reason
@@ -492,7 +537,7 @@ class VaultRepository(
                 }
             }
 
-            FolderImportSummary(imported, duplicates, failed, createdAlbums.size, firstError)
+            FolderImportSummary(imported, duplicates, failed, createdAlbums.size, firstError, reassignedOrRestored, deletedOriginals)
         } catch (e: Throwable) {
             FolderImportSummary(0, 0, 1, 0, "${e.javaClass.simpleName}: ${e.message ?: "Greška pri uvozu mape"}")
         } finally {
@@ -641,8 +686,16 @@ class VaultRepository(
             }.getOrDefault(false)
         }
 
-    // --- Media CRUD, Ocjene (#4) & Secure Shredder (#44) ---
-    suspend fun deleteMediaItem(item: MediaItemEntity) = withContext(Dispatchers.IO) {
+    // --- Media CRUD, Koš za smeće (#3), Ocjene (#4) & Secure Shredder (#44) ---
+    suspend fun deleteMediaItem(item: MediaItemEntity, permanent: Boolean = false) = withContext(Dispatchers.IO) {
+        if (!permanent) {
+            requireDb().mediaDao().softDelete(item.id, System.currentTimeMillis())
+        } else {
+            permanentlyShredMediaItem(item)
+        }
+    }
+
+    suspend fun permanentlyShredMediaItem(item: MediaItemEntity) = withContext(Dispatchers.IO) {
         val shred = sessionManager.settings.value.secureShredEnabled
         requireDb().mediaDao().deleteById(item.id)
         if (item.isExternal()) {
@@ -655,8 +708,8 @@ class VaultRepository(
         }
     }
 
-    suspend fun batchDeleteMedia(items: List<MediaItemEntity>) = withContext(Dispatchers.IO) {
-        items.forEach { deleteMediaItem(it) }
+    suspend fun batchDeleteMedia(items: List<MediaItemEntity>, permanent: Boolean = false) = withContext(Dispatchers.IO) {
+        items.forEach { deleteMediaItem(it, permanent = permanent) }
     }
 
     suspend fun batchAssignAlbum(mediaIds: Collection<String>, albumId: String?) = withContext(Dispatchers.IO) {
@@ -766,9 +819,16 @@ class VaultRepository(
         id
     }
 
-    suspend fun deleteAlbum(albumId: String) = withContext(Dispatchers.IO) {
+    suspend fun deleteAlbum(albumId: String, moveMediaToTrash: Boolean = false) = withContext(Dispatchers.IO) {
         val all = requireDb().mediaDao().getAllSnapshot()
-        all.filter { it.albumId == albumId }.forEach { requireDb().mediaDao().updateAlbum(it.id, null) }
+        val now = System.currentTimeMillis()
+        all.filter { it.albumId == albumId }.forEach { m ->
+            if (moveMediaToTrash) {
+                requireDb().mediaDao().softDelete(m.id, now)
+            } else {
+                requireDb().mediaDao().updateAlbum(m.id, null)
+            }
+        }
         requireDb().albumDao().deleteById(albumId)
     }
 
@@ -778,6 +838,10 @@ class VaultRepository(
 
     suspend fun setAlbumHidden(albumId: String, hidden: Boolean) = withContext(Dispatchers.IO) {
         requireDb().albumDao().updateHidden(albumId, hidden)
+    }
+
+    suspend fun setAlbumCover(albumId: String, coverMediaId: String?) = withContext(Dispatchers.IO) {
+        requireDb().albumDao().updateCover(albumId, coverMediaId)
     }
 
     // --- v4.0 Dnevnik susreta (#16), Lista želja (#17), Chat Arhiva (#54) ---

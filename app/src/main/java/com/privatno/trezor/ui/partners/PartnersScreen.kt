@@ -65,6 +65,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -123,7 +124,7 @@ fun PartnersScreen(
     val sessionLogs by repository.observeSessionLogs().collectAsState(initial = emptyList())
     val allMedia by repository.observeVisualMedia().collectAsState(initial = emptyList())
 
-    var subTab by remember { mutableIntStateOf(0) } // 0 = Partneri, 1 = Moja Kink Matrica, 2 = Dnevnik (#16)
+    var subTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Partneri, 1 = Moja Kink Matrica, 2 = Dnevnik (#16)
     var showAddPartnerDialog by remember { mutableStateOf(false) }
     var showAddKinkDialog by remember { mutableStateOf(false) }
     var showBoundaryCardDialog by remember { mutableStateOf(false) }

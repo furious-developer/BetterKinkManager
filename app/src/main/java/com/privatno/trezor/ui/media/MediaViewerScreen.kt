@@ -1,14 +1,19 @@
 package com.privatno.trezor.ui.media
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +23,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -26,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -45,6 +54,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -138,15 +148,43 @@ fun MediaViewerScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var statusToast by remember { mutableStateOf<String?>(null) }
     var currentPageZoomed by remember { mutableStateOf(false) }
+    val filmstripState = rememberLazyListState()
+
+    // #5 Izvoz pojedine datoteke natrag iz trezora ("Vrati iz trezora")
+    val exportSingleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*")
+    ) { destUri ->
+        if (destUri != null) {
+            scope.launch {
+                statusToast = "Dekriptiranje i izvoz..."
+                val res = repository.maintenance.exportMediaToSafUri(currentMedia, destUri)
+                statusToast = res.fold(
+                    onSuccess = { sz -> "Izvezeno iz trezora (${formatBytes(sz)})!" },
+                    onFailure = { e -> "Greška izvoza: ${e.message}" }
+                )
+            }
+        }
+    }
 
     LaunchedEffect(pagerState.currentPage) {
         currentPageZoomed = false
+        runCatching { filmstripState.animateScrollToItem((pagerState.currentPage - 2).coerceAtLeast(0)) }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            // #8 Swipe-down za glatko zatvaranje preglednika (kad slika nije zumirana)
+            .pointerInput(currentPageZoomed) {
+                if (currentPageZoomed) return@pointerInput
+                var dragDown = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { dragDown = 0f },
+                    onVerticalDrag = { _, dragAmount -> dragDown += dragAmount },
+                    onDragEnd = { if (dragDown > 150f) onBack(); dragDown = 0f }
+                )
+            }
     ) {
         HorizontalPager(
             state = pagerState,
@@ -280,23 +318,67 @@ fun MediaViewerScreen(
             }
         }
 
-        // Donja traka akcija
-        if (showChrome) Row(
+        // Donja traka akcija + #8 Filmstrip minijature na dnu
+        if (showChrome) Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.72f))
+                .background(Color.Black.copy(alpha = 0.78f))
                 .navigationBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 10.dp)
-                .align(Alignment.BottomCenter),
-            horizontalArrangement = Arrangement.SpaceEvenly
+                .align(Alignment.BottomCenter)
         ) {
+            if (imageItems.size > 1) {
+                LazyRow(
+                    state = filmstripState,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    itemsIndexed(imageItems, key = { _, it -> "fs_${it.id}" }) { idx, m ->
+                        val active = idx == pagerState.currentPage
+                        AsyncImage(
+                            model = EncryptedMediaKey(m.encryptedThumbName ?: m.encryptedFileName),
+                            imageLoader = imageLoader,
+                            contentDescription = m.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(if (active) 46.dp else 38.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .border(
+                                    width = if (active) 2.dp else 0.dp,
+                                    color = if (active) VaultColors.AccentBright else Color.Transparent,
+                                    shape = RoundedCornerShape(6.dp)
+                                )
+                                .clickable { scope.launch { pagerState.scrollToPage(idx) } }
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
             if (currentMedia.type == MediaTypes.IMAGE) {
                 ViewerActionButton(
                     icon = Icons.Outlined.Brush,
-                    label = "Privacy Editor",
+                    label = "Editor",
                     onClick = { onOpenPrivacyEditor(currentMedia.id) }
                 )
             }
+            ViewerActionButton(
+                icon = Icons.Outlined.Download,
+                label = "Izvezi",
+                onClick = {
+                    val ext = when {
+                        currentMedia.type == MediaTypes.VIDEO -> "mp4"
+                        currentMedia.type == MediaTypes.GIF -> "gif"
+                        else -> "jpg"
+                    }
+                    repository.sessionManager.markShareGraceWindow(180_000L)
+                    exportSingleLauncher.launch("${currentMedia.title}.$ext")
+                }
+            )
             ViewerActionButton(
                 icon = Icons.Outlined.Share,
                 label = "Safe Share",
@@ -335,9 +417,11 @@ fun MediaViewerScreen(
                 tint = VaultColors.Danger,
                 onClick = { showDeleteConfirm = true }
             )
+            }
         }
     }
 
+    // #7 Material 3 ModalBottomSheet za detalje i organizaciju medija
     if (showEditDialog) {
         var title by remember(currentMedia.id) { mutableStateOf(currentMedia.title) }
         var tags by remember(currentMedia.id) { mutableStateOf(currentMedia.tagsCsv) }
@@ -345,86 +429,92 @@ fun MediaViewerScreen(
         var selectedAlbumId by remember(currentMedia.id) { mutableStateOf(currentMedia.albumId) }
         var albumDropdownExpanded by remember { mutableStateOf(false) }
 
-        AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = { showEditDialog = false },
-            containerColor = VaultColors.Surface,
-            title = { Text("Detalji i organizacija") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Naziv") }, singleLine = true)
-                    OutlinedTextField(value = tags, onValueChange = { tags = it }, label = { Text("Tagovi (odvojeni zarezom)") }, singleLine = true)
-                    ExposedDropdownMenuBox(
+            containerColor = VaultColors.Surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Detalji i organizacija", style = MaterialTheme.typography.titleLarge, color = VaultColors.TextPrimary)
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Naziv") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = tags, onValueChange = { tags = it }, label = { Text("Tagovi (odvojeni zarezom)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                ExposedDropdownMenuBox(
+                    expanded = albumDropdownExpanded,
+                    onExpandedChange = { albumDropdownExpanded = it }
+                ) {
+                    val currentAlbumName = albums.find { it.id == selectedAlbumId }?.name ?: "Bez albuma"
+                    OutlinedTextField(
+                        value = currentAlbumName,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Album") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(albumDropdownExpanded) },
+                        modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true)
+                    )
+                    ExposedDropdownMenu(
                         expanded = albumDropdownExpanded,
-                        onExpandedChange = { albumDropdownExpanded = it }
+                        onDismissRequest = { albumDropdownExpanded = false }
                     ) {
-                        val currentAlbumName = albums.find { it.id == selectedAlbumId }?.name ?: "Bez albuma"
-                        OutlinedTextField(
-                            value = currentAlbumName,
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("Album") },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(albumDropdownExpanded) },
-                            modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true)
+                        DropdownMenuItem(
+                            text = { Text("Bez albuma") },
+                            onClick = { selectedAlbumId = null; albumDropdownExpanded = false }
                         )
-                        ExposedDropdownMenu(
-                            expanded = albumDropdownExpanded,
-                            onDismissRequest = { albumDropdownExpanded = false }
-                        ) {
+                        albums.forEach { alb ->
                             DropdownMenuItem(
-                                text = { Text("Bez albuma") },
-                                onClick = { selectedAlbumId = null; albumDropdownExpanded = false }
+                                text = { Text(alb.name) },
+                                onClick = { selectedAlbumId = alb.id; albumDropdownExpanded = false }
                             )
-                            albums.forEach { alb ->
-                                DropdownMenuItem(
-                                    text = { Text(alb.name) },
-                                    onClick = { selectedAlbumId = alb.id; albumDropdownExpanded = false }
-                                )
+                        }
+                    }
+                }
+                OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Bilješke") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Ocjena:", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)
+                    for (star in 1..5) {
+                        Icon(
+                            imageVector = if (star <= currentMedia.rating) Icons.Outlined.Star else Icons.Outlined.StarOutline,
+                            contentDescription = "$star★",
+                            tint = if (star <= currentMedia.rating) VaultColors.Warning else VaultColors.TextSecondary,
+                            modifier = Modifier.clickable {
+                                val next = if (currentMedia.rating == star) 0 else star
+                                scope.launch { repository.updateMediaRating(currentMedia.id, next) }
                             }
-                        }
-                    }
-                    OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Bilješke") }, minLines = 2)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Ocjena:", style = MaterialTheme.typography.labelMedium, color = VaultColors.TextSecondary)
-                        for (star in 1..5) {
-                            Icon(
-                                imageVector = if (star <= currentMedia.rating) Icons.Outlined.Star else Icons.Outlined.StarOutline,
-                                contentDescription = "$star★",
-                                tint = if (star <= currentMedia.rating) VaultColors.Warning else VaultColors.TextSecondary,
-                                modifier = Modifier.clickable {
-                                    val next = if (currentMedia.rating == star) 0 else star
-                                    scope.launch { repository.updateMediaRating(currentMedia.id, next) }
-                                }
-                            )
-                        }
-                    }
-                    if (shareLogs.isNotEmpty()) {
-                        Text(
-                            text = "Poslano (${shareLogs.size}): " +
-                                shareLogs.mapNotNull { log ->
-                                    partners.find { it.id == log.partnerId }?.name?.let { n ->
-                                        "$n (${formatDateTime(log.sharedAt)})"
-                                    }
-                                }.joinToString(", "),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = VaultColors.TextSecondary
                         )
                     }
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        scope.launch {
-                            repository.updateMediaMetadata(currentMedia.id, title.ifBlank { currentMedia.title }, tags, notes)
-                            repository.assignMediaToAlbum(currentMedia.id, selectedAlbumId)
-                        }
-                        showEditDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = VaultColors.AccentBright, contentColor = VaultColors.BgPrimary)
-                ) { Text("Spremi") }
-            },
-            dismissButton = { TextButton(onClick = { showEditDialog = false }) { Text("Odustani") } }
-        )
+                if (shareLogs.isNotEmpty()) {
+                    Text(
+                        text = "Poslano (${shareLogs.size}): " +
+                            shareLogs.mapNotNull { log ->
+                                partners.find { it.id == log.partnerId }?.name?.let { n ->
+                                    "$n (${formatDateTime(log.sharedAt)})"
+                                }
+                            }.joinToString(", "),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = VaultColors.TextSecondary
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { showEditDialog = false }) { Text("Odustani") }
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                repository.updateMediaMetadata(currentMedia.id, title.ifBlank { currentMedia.title }, tags, notes)
+                                repository.assignMediaToAlbum(currentMedia.id, selectedAlbumId)
+                            }
+                            showEditDialog = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = VaultColors.AccentBright, contentColor = VaultColors.BgPrimary)
+                    ) { Text("Spremi") }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+        }
     }
 
     if (showLogPartnerDialog) {
@@ -476,19 +566,19 @@ fun MediaViewerScreen(
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             containerColor = VaultColors.Surface,
-            title = { Text("Trajno obrisati datoteku?") },
-            text = { Text("Enkriptirana datoteka bit će trajno uklonjena iz trezora.") },
+            title = { Text("Premjestiti u Koš za smeće?") },
+            text = { Text("Datoteka ostaje u Košu ${repository.sessionManager.settings.value.trashRetentionDays} dana prije trajnog brisanja (možeš je vratiti 1 dodirom).") },
             confirmButton = {
                 TextButton(
                     onClick = {
                         val wasLast = imageItems.size <= 1
                         scope.launch {
-                            repository.deleteMediaItem(currentMedia)
+                            repository.deleteMediaItem(currentMedia, permanent = false)
                             if (wasLast) onBack()
                         }
                         showDeleteConfirm = false
                     }
-                ) { Text("Obriši", color = VaultColors.Danger) }
+                ) { Text("U Koš", color = VaultColors.Danger) }
             },
             dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Odustani") } }
         )

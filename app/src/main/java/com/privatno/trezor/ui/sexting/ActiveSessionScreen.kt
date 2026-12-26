@@ -65,6 +65,7 @@ import coil.compose.AsyncImage
 import com.privatno.trezor.data.MediaItemEntity
 import com.privatno.trezor.data.MediaTypes
 import com.privatno.trezor.data.VaultRepository
+import com.privatno.trezor.data.VaultV5Helpers
 import com.privatno.trezor.media.EncryptedMediaKey
 import com.privatno.trezor.media.PrivacyImageProcessor
 import com.privatno.trezor.media.VideoTrimmerAndSafeShare
@@ -107,6 +108,9 @@ fun ActiveSessionScreen(
 
     val mediaMap = remember(allMedia) { allMedia.associateBy { it.id } }
     val noteMap = remember(allNotes) { allNotes.associateBy { it.id } }
+    val activePartnerName = remember(activePartnerId, partners) {
+        partners.find { it.id == activePartnerId }?.name
+    }
 
     fun sendMediaItem(item: MediaItemEntity) {
         if (busyItemId != null) return
@@ -306,6 +310,9 @@ fun ActiveSessionScreen(
                     }
                     items(queuedNoteIds, key = { "n_$it" }) { id ->
                         val note = noteMap[id] ?: return@items
+                        val resolvedText = remember(note.content, activePartnerName) {
+                            VaultV5Helpers.resolveSextingVariables(note.content, activePartnerName)
+                        }
                         val isSent = id in sentNoteIds
                         Card(
                             colors = CardDefaults.cardColors(
@@ -319,14 +326,14 @@ fun ActiveSessionScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(note.content, color = VaultColors.TextPrimary, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    Text(resolvedText, color = VaultColors.TextPrimary, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                     if (isSent) {
                                         Text("✓ Kopirano / poslano", color = VaultColors.Success, style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
                                 IconButton(onClick = {
                                     val sec = settings.clipboardAutoWipeSeconds
-                                    copySensitiveToClipboard(context, "Poruka", note.content, autoWipeSeconds = sec)
+                                    copySensitiveToClipboard(context, "Poruka", resolvedText, autoWipeSeconds = sec)
                                     sentNoteIds = sentNoteIds + id
                                     scope.launch {
                                         snackbarHostState.showSnackbar("Poruka kopirana" + if (sec > 0) " (auto-brisanje ${sec}s)" else "")
@@ -339,7 +346,7 @@ fun ActiveSessionScreen(
                                     repository.sessionManager.markShareGraceWindow(90_000L)
                                     val send = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, note.content)
+                                        putExtra(Intent.EXTRA_TEXT, resolvedText)
                                     }
                                     context.startActivity(Intent.createChooser(send, "Pošalji poruku"))
                                 }) {

@@ -29,7 +29,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         WishlistItemEntity::class,
         ChatArchiveEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class VaultDatabase : RoomDatabase() {
@@ -235,6 +235,13 @@ abstract class VaultDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `albums` ADD COLUMN `coverMediaId` TEXT")
+                db.execSQL("ALTER TABLE `media_items` ADD COLUMN `deletedAt` INTEGER")
+            }
+        }
+
         fun openEncrypted(
             context: Context,
             dbName: String,
@@ -255,7 +262,7 @@ abstract class VaultDatabase : RoomDatabase() {
                 dbName
             )
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
         }
     }
