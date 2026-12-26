@@ -12,6 +12,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -138,10 +139,20 @@ fun VideoPlayerScreen(
     val scope = rememberCoroutineScope()
 
     val settings by repository.sessionManager.settings.collectAsState()
-    val allVideos by repository.observeVideos().collectAsState(initial = emptyList())
+    val allVideosRaw by repository.observeVideos().collectAsState(initial = emptyList())
     var activeMediaId by remember(mediaId) { mutableStateOf(mediaId) }
     val item by repository.observeMediaById(activeMediaId).collectAsState(initial = null)
     val bookmarks by repository.observeVideoBookmarks(activeMediaId).collectAsState(initial = emptyList())
+
+    val originAlbumId = remember(item?.albumId, mediaId) { item?.albumId }
+    val allVideos = remember(allVideosRaw, originAlbumId) {
+        if (originAlbumId != null) {
+            val inAlbum = allVideosRaw.filter { it.albumId == originAlbumId }
+            if (inAlbum.size > 1) inAlbum else allVideosRaw
+        } else {
+            allVideosRaw
+        }
+    }
 
     val currentIndex = remember(allVideos, activeMediaId) { allVideos.indexOfFirst { it.id == activeMediaId } }
     val hasPrev = currentIndex > 0
@@ -368,6 +379,33 @@ fun VideoPlayerScreen(
                         }
                     )
                 }
+                .pointerInput(media.id, currentIndex, allVideos.size) {
+                    var totalDragX = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { totalDragX = 0f },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            totalDragX += dragAmount
+                            if (totalDragX < -75f && hasNext) {
+                                feedbackBanner = "Sljedeći video → (${currentIndex + 2}/${allVideos.size})"
+                            } else if (totalDragX > 75f && hasPrev) {
+                                feedbackBanner = "← Prethodni video (${currentIndex}/${allVideos.size})"
+                            }
+                        },
+                        onDragEnd = {
+                            if (totalDragX < -120f && hasNext) {
+                                val nextId = allVideos[currentIndex + 1].id
+                                scope.launch { repository.updatePlaybackPosition(media.id, exoPlayer.currentPosition) }
+                                activeMediaId = nextId
+                            } else if (totalDragX > 120f && hasPrev) {
+                                val prevId = allVideos[currentIndex - 1].id
+                                scope.launch { repository.updatePlaybackPosition(media.id, exoPlayer.currentPosition) }
+                                activeMediaId = prevId
+                            }
+                            totalDragX = 0f
+                        }
+                    )
+                }
         )
 
         if (isHold2x) {
@@ -409,7 +447,7 @@ fun VideoPlayerScreen(
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Natrag", tint = Color.White)
                     }
                     Text(
-                        media.title,
+                        text = if (currentIndex >= 0 && allVideos.size > 1) "${currentIndex + 1}/${allVideos.size} • ${media.title}" else media.title,
                         color = Color.White,
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,

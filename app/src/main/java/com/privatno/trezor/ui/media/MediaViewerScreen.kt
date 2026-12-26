@@ -2,6 +2,7 @@ package com.privatno.trezor.ui.media
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,9 +15,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -26,6 +29,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarOutline
@@ -44,6 +48,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -57,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,15 +74,18 @@ import com.privatno.trezor.data.MediaTypes
 import com.privatno.trezor.data.VaultRepository
 import com.privatno.trezor.media.EncryptedMediaKey
 import com.privatno.trezor.media.PrivacyImageProcessor
+import com.privatno.trezor.media.VideoTrimmerAndSafeShare
 import com.privatno.trezor.ui.theme.VaultColors
 import com.privatno.trezor.ui.theme.formatBytes
 import com.privatno.trezor.ui.theme.formatDateTime
+import com.privatno.trezor.ui.theme.formatDurationMs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * v2.0 Preglednik slika/GIF-ova sa Swipe listanjem (HorizontalPager) i pinch-to-zoomom.
+ * v4.0.2 Preglednik medija sa glatkim Swipe listanjem (HorizontalPager kroz slike, GIF-ove i videe),
+ * podrškom za opseg albuma (Album / Sve), pinch-to-zoomom bez blokiranja swipea i double-tap zoomom.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,17 +94,28 @@ fun MediaViewerScreen(
     repository: VaultRepository,
     imageLoader: ImageLoader,
     onBack: () -> Unit,
-    onOpenPrivacyEditor: (String) -> Unit
+    onOpenPrivacyEditor: (String) -> Unit,
+    onOpenVideo: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     val allVisual by repository.observeVisualMedia().collectAsState(initial = emptyList())
-    val imageItems = remember(allVisual) {
-        allVisual.filter { it.type == MediaTypes.IMAGE || it.type == MediaTypes.GIF }
-    }
     val albums by repository.observeAlbums().collectAsState(initial = emptyList())
     val partners by repository.observePartners().collectAsState(initial = emptyList())
+
+    val openedItem = remember(allVisual, mediaId) { allVisual.find { it.id == mediaId } }
+    val originAlbumId = remember(openedItem?.id) { openedItem?.albumId }
+    var scopeToAlbum by remember(originAlbumId) { mutableStateOf(originAlbumId != null) }
+
+    val imageItems = remember(allVisual, originAlbumId, scopeToAlbum) {
+        if (scopeToAlbum && originAlbumId != null) {
+            val inAlbum = allVisual.filter { it.albumId == originAlbumId }
+            if (inAlbum.isNotEmpty()) inAlbum else allVisual
+        } else {
+            allVisual
+        }
+    }
 
     if (imageItems.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
@@ -104,18 +124,23 @@ fun MediaViewerScreen(
         return
     }
 
-    val initialIndex = remember(mediaId, imageItems.isNotEmpty()) {
+    val initialIndex = remember(mediaId, imageItems.isNotEmpty(), scopeToAlbum) {
         imageItems.indexOfFirst { it.id == mediaId }.coerceAtLeast(0)
     }
     val pagerState = rememberPagerState(initialPage = initialIndex) { imageItems.size }
     val currentMedia = imageItems.getOrNull(pagerState.currentPage) ?: return
     val shareLogs by repository.observeShareLogsForMedia(currentMedia.id).collectAsState(initial = emptyList())
 
+    var showChrome by remember { mutableStateOf(true) }
     var showEditDialog by remember { mutableStateOf(false) }
     var showLogPartnerDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var statusToast by remember { mutableStateOf<String?>(null) }
     var currentPageZoomed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pagerState.currentPage) {
+        currentPageZoomed = false
+    }
 
     Box(
         modifier = Modifier
@@ -129,17 +154,63 @@ fun MediaViewerScreen(
             modifier = Modifier.fillMaxSize()
         ) { page ->
             val pageItem = imageItems[page]
-            ZoomableEncryptedImage(
-                item = pageItem,
-                imageLoader = imageLoader,
-                onZoomChanged = { zoomed ->
-                    if (page == pagerState.currentPage) currentPageZoomed = zoomed
+            if (pageItem.type == MediaTypes.VIDEO) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable { onOpenVideo(pageItem.id) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    AsyncImage(
+                        model = EncryptedMediaKey(pageItem.encryptedThumbName ?: pageItem.encryptedFileName),
+                        imageLoader = imageLoader,
+                        contentDescription = pageItem.title,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color.Black.copy(alpha = 0.68f))
+                            .padding(horizontal = 22.dp, vertical = 14.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(58.dp)
+                                .clip(CircleShape)
+                                .background(VaultColors.AccentBright),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Outlined.PlayArrow,
+                                contentDescription = "Pokreni video",
+                                tint = VaultColors.BgPrimary,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = if (pageItem.durationMs > 0L) "Video • ${formatDurationMs(pageItem.durationMs)}" else "Otvori video",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
                 }
-            )
+            } else {
+                ZoomableEncryptedImage(
+                    item = pageItem,
+                    imageLoader = imageLoader,
+                    onToggleChrome = { showChrome = !showChrome },
+                    onZoomChanged = { zoomed ->
+                        if (page == pagerState.currentPage) currentPageZoomed = zoomed
+                    }
+                )
+            }
         }
 
         // Gornja traka
-        Row(
+        if (showChrome) Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color.Black.copy(alpha = 0.65f))
@@ -164,6 +235,25 @@ fun MediaViewerScreen(
                     color = VaultColors.TextSecondary,
                     style = MaterialTheme.typography.labelMedium
                 )
+            }
+            if (originAlbumId != null) {
+                TextButton(onClick = {
+                    val keepId = currentMedia.id
+                    val nextScope = !scopeToAlbum
+                    scopeToAlbum = nextScope
+                    val nextList = if (nextScope) {
+                        val inAlbum = allVisual.filter { it.albumId == originAlbumId }
+                        if (inAlbum.isNotEmpty()) inAlbum else allVisual
+                    } else allVisual
+                    val targetIdx = nextList.indexOfFirst { it.id == keepId }.coerceAtLeast(0)
+                    scope.launch { pagerState.scrollToPage(targetIdx) }
+                }) {
+                    Text(
+                        text = if (scopeToAlbum) "Album" else "Sve",
+                        color = VaultColors.AccentBright,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
             }
             IconButton(onClick = { scope.launch { repository.toggleMediaFavorite(currentMedia) } }) {
                 Icon(
@@ -190,7 +280,7 @@ fun MediaViewerScreen(
         }
 
         // Donja traka akcija
-        Row(
+        if (showChrome) Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color.Black.copy(alpha = 0.72f))
@@ -211,21 +301,25 @@ fun MediaViewerScreen(
                 label = "Safe Share",
                 onClick = {
                     scope.launch {
-                        statusToast = "Uklanjanje EXIF metapodataka..."
-                        val chooser = withContext(Dispatchers.IO) {
-                            val raw = repository.decryptFileToBytes(currentMedia.encryptedFileName)
-                            val clean = PrivacyImageProcessor.stripMetadataOnly(raw)
-                            if (clean != null) {
-                                PrivacyImageProcessor.createSafeShareChooserIntent(
-                                    context,
-                                    clean,
-                                    repository.sessionManager
-                                )
-                            } else null
+                        statusToast = if (currentMedia.type == MediaTypes.VIDEO) "Priprema videa za Safe Share..." else "Uklanjanje EXIF metapodataka..."
+                        val chooser = if (currentMedia.type == MediaTypes.VIDEO) {
+                            VideoTrimmerAndSafeShare.createSafeShareVideoIntent(context, repository, currentMedia)
+                        } else {
+                            withContext(Dispatchers.IO) {
+                                val raw = repository.decryptMediaToBytes(currentMedia)
+                                val clean = PrivacyImageProcessor.stripMetadataOnly(raw)
+                                if (clean != null) {
+                                    PrivacyImageProcessor.createSafeShareChooserIntent(
+                                        context,
+                                        clean,
+                                        repository.sessionManager
+                                    )
+                                } else null
+                            }
                         }
                         statusToast = null
                         if (chooser != null) context.startActivity(chooser)
-                        else statusToast = "Nije moguće pripremiti sliku za dijeljenje"
+                        else statusToast = "Nije moguće pripremiti datoteku za dijeljenje"
                     }
                 }
             )
@@ -404,6 +498,7 @@ fun MediaViewerScreen(
 private fun ZoomableEncryptedImage(
     item: MediaItemEntity,
     imageLoader: ImageLoader,
+    onToggleChrome: () -> Unit,
     onZoomChanged: (Boolean) -> Unit
 ) {
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
@@ -425,7 +520,24 @@ private fun ZoomableEncryptedImage(
         contentScale = ContentScale.Fit,
         modifier = Modifier
             .fillMaxSize()
-            .transformable(state = transformState)
+            .pointerInput(item.id) {
+                detectTapGestures(
+                    onTap = { onToggleChrome() },
+                    onDoubleTap = {
+                        if (scale > 1.05f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                            onZoomChanged(false)
+                        } else {
+                            scale = 2.5f
+                            offset = Offset.Zero
+                            onZoomChanged(true)
+                        }
+                    }
+                )
+            }
+            // Ključno: canPan = { scale > 1.02f } pušta 1-prstni horizontalni swipe izravno u HorizontalPager!
+            .transformable(state = transformState, canPan = { scale > 1.02f })
             .graphicsLayer(
                 scaleX = scale,
                 scaleY = scale,

@@ -441,7 +441,8 @@ private fun UnlockedVaultRoot(
                         repository = app.repository,
                         imageLoader = app.secureImageLoader,
                         onBack = { navController.popBackStack() },
-                        onOpenPrivacyEditor = { id -> navController.navigate("privacy_editor/$id") }
+                        onOpenPrivacyEditor = { id -> navController.navigate("privacy_editor/$id") },
+                        onOpenVideo = { id -> navController.navigate("video/$id") }
                     )
                 }
                 composable(
