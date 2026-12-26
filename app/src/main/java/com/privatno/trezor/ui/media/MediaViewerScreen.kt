@@ -1,5 +1,6 @@
 package com.privatno.trezor.ui.media
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -494,6 +495,7 @@ fun MediaViewerScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ZoomableEncryptedImage(
     item: MediaItemEntity,
