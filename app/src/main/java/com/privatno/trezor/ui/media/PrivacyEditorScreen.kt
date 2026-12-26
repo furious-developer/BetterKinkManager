@@ -345,14 +345,15 @@ fun PrivacyEditorScreen(
                                     watermarkText = "Privatno"
                                 }
                                 if (preset.autoDetectFaces && sourceBytes != null) {
+                                    val targetCrop = previewBitmap?.let { b -> preset.cropFor(b.width, b.height) } ?: cropRect
                                     scope.launch {
                                         val detected = withContext(Dispatchers.IO) {
-                                            val rawBmp = PrivacyImageProcessor.decodeForEditor(sourceBytes!!, 1200) ?: return@withContext emptyList()
-                                            try {
-                                                PrivacyImageProcessor.detectFaceCensorShapes(rawBmp, censorMode)
-                                            } finally {
-                                                rawBmp.recycle()
-                                            }
+                                            PrivacyImageProcessor.detectFaceCensorShapes(
+                                                sourceBytes = sourceBytes!!,
+                                                rotationDegrees = rotationDegrees,
+                                                crop = targetCrop,
+                                                mode = censorMode
+                                            )
                                         }
                                         detected.forEach { shapes.add(it); undoOrder.add(false) }
                                         statusMsg = "Profil '${preset.labelHr}' primijenjen" +
